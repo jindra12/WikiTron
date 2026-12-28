@@ -9,3 +9,9 @@ Inspired by Microsoft's smarter RAG product and similar approaches to token embe
 Microsoft's GraphRAG Zero adds graph-guided retrieval to vector RAG, using connected topics and entities to retrieve broader context.
 
 [Download the GraphRAG Zero notes](doc/graphrag-zero.md).
+
+## Why WikiTron?
+
+Storing facts in model parameters can require substantial capacity. Research on fact memorization estimates that memorizing all Wikidata facts would require about 1000B non-embedding parameters for 100 epochs, supporting the use of external retrieval.
+
+[Read the supporting argument and source](doc/llm-bloat.md).
