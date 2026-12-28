@@ -15,3 +15,9 @@ Microsoft's GraphRAG Zero adds graph-guided retrieval to vector RAG, using conne
 Storing facts in model parameters can require substantial capacity. Research on fact memorization estimates that memorizing all Wikidata facts would require about 1000B non-embedding parameters for 100 epochs, supporting the use of external retrieval.
 
 [Read the supporting argument and source](doc/llm-bloat.md).
+
+## Fact evaluation
+
+WikiTron will use a claim–evidence–verdict loop to check factual claims against retrieved evidence before answering.
+
+[Read the fact-evaluation design](doc/fact-evaluation.md).
