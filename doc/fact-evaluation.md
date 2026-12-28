@@ -28,16 +28,30 @@ If the evidence supports only a narrower claim, the model must revise or qualify
 
 ## Development routes
 
-| Route | Approach | Cost | Best for | Main tradeoff |
-|---|---|---|---|---|
-| Prompt-only self-check | The model critiques its own draft | Low | Prototypes | No external evidence guarantee |
-| RAG + deterministic tools | Retrieve evidence and run exact checks | Medium | Recommended MVP | Requires corpus and index engineering |
-| Separate verifier model | An independent model checks the claims | Higher | High-stakes answers | More latency and cost |
-| GraphRAG Zero | Verify through entity and topic relationships | Highest | Multi-hop questions | More complex indexing and retrieval |
+These routes can be combined. GraphRAG Zero can be the retrieval layer inside the RAG + tools route.
+
+| Route | Pluses | Minuses |
+|---|---|---|
+| `AGENTS.md` policy | No extra model; no generation latency; easy to version | Policy alone cannot verify facts; the model can still rationalize |
+| LoRA fine-tuning | Teaches consistent claim/verdict formatting; no second model at inference | Needs labeled examples; does not add factual knowledge; may still hallucinate |
+| RAG + deterministic tools | Fast; grounded in external evidence; exact checks; cacheable | Requires corpus and index engineering; retrieval and chunking errors are possible |
+| Separate verifier model | Independent semantic check | Adds generation latency and cost; can share the generator's biases |
+| GraphRAG Zero | Better associations and multi-hop retrieval; fits WikiTron | More indexing, storage, and engineering; graph quality depends on the corpus |
+
+### RAG + deterministic tools
+
+RAG retrieves candidate evidence from the local Wikipedia index. Deterministic tools then perform exact checks without another generative model:
+
+- date parsing and range validation
+- numeric comparison
+- entity lookup and disambiguation
+- citation and source-presence checks
+
+The verifier returns `SUPPORTED`, `CONTRADICTED`, or `UNKNOWN`, and the generator revises unsupported claims.
 
 ## Recommended route
 
-Start with **RAG + deterministic tools**. Use exact checks for dates, numbers, and names, and RAG for semantic claims. Add a separate verifier model only for high-stakes claims. Introduce GraphRAG Zero when relationship and multi-hop questions need it.
+Use `AGENTS.md` for the policy, GraphRAG Zero for retrieval, and deterministic tools for exact checks. Keep verification in the main generation path; do not add a separate verifier model to the main path because it increases latency. Use LoRA only for consistent formatting if needed.
 
 ## Internal checking and CoT
 
