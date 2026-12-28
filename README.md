@@ -21,3 +21,9 @@ Storing facts in model parameters can require substantial capacity. Research on 
 WikiTron will use a claim–evidence–verdict loop to check factual claims against retrieved evidence before answering.
 
 [Read the fact-evaluation design](doc/fact-evaluation.md).
+
+## GGUF LoRA training
+
+`llama-tq` is the selected GGUF-native LoRA trainer and is included as a pinned submodule at `vendor/llama-tq`. It trains directly on quantized GGUF checkpoints, including Cascade's MoE and Mamba layers, on CPU and Vulkan.
+
+[Read the selection rationale and hardware validation](doc/lora-training.md).
