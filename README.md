@@ -22,6 +22,12 @@ WikiTron will use a claim–evidence–verdict loop to check factual claims agai
 
 [Read the fact-evaluation design](doc/fact-evaluation.md).
 
+## Training and validation
+
+The LoRA workflow uses a configurable base-prompt regression set, a large configurable training set, and a held-out final validation set.
+
+[Read the training and validation design](doc/training-validation.md).
+
 ## GGUF LoRA training
 
 `llama-tq` is the selected GGUF-native LoRA trainer and is included as a pinned submodule at `vendor/llama-tq`. It trains directly on quantized GGUF checkpoints, including Cascade's MoE and Mamba layers, on CPU and Vulkan.

@@ -1,0 +1,40 @@
+# Training and validation design
+
+## Dataset roles and sizes
+
+Keep three disjoint sets:
+
+| Set | Purpose | Size |
+| --- | --- | --- |
+| Regression (base prompts) | Configurable base prompts and answers for agentic coding, cybersecurity/terminal work, and math/STEM; a quick before/after gate | `BASE_PROMPT_SET_SIZE` (default: 64) |
+| Training | LoRA examples, including AGENTS-guided RAG traces | `TRAINING_SET_SIZE` (default: 4096) |
+| Final validation | Held-out examples for the final base-versus-LoRA comparison | `FINAL_VALIDATION_SET_SIZE` (default: 512) |
+
+All three sizes are parameters; do not hard-code them in the training scripts. The defaults are reasonable starting points for an initial run and can be adjusted for compute and topic coverage. The base-prompt regression examples are not a substitute for either the training set or the final validation set. Keep final validation examples out of training and adaptive generation.
+
+Topic lists for the regression and generated sets are configurable and can be expanded.
+
+## Two-model workflow
+
+1. The base model generates candidate answers for `BASE_PROMPT_SET_SIZE` regression prompts covering the three target capability areas.
+2. The base model generates an initial 64-prompt AGENTS-guided batch, then expands it to `TRAINING_SET_SIZE`. The policy requires the model to doubt factual assertions, especially in history, geography, and medicine; other topics can be added or changed.
+3. A second, evaluator model grades correctness and RAG behavior. In adaptive mode, it identifies the tested model's strong and weak areas and selects additional topics and questions accordingly.
+4. Train the LoRA on the large training set, then compare base and LoRA on the final validation set using identical prompts and generation settings.
+
+The evaluator is used offline for dataset generation and validation. It is not added to the main inference path.
+
+## AGENTS and RAG grading
+
+The AGENTS policy and grading should cover:
+
+- final-answer correctness;
+- an actual, relevant vector-RAG retrieval call, rather than merely mentioning RAG;
+- evidence and citation support for factual claims;
+- unsupported or contradicted claims;
+- a concise claim → query → evidence → verdict reasoning trace for CoT training.
+
+RAG is required for externally verifiable factual claims. Math and code can use deterministic tools where appropriate.
+
+## Final validation
+
+The final validation set is held out from training and adaptive generation. Evaluate the base model and the LoRA adapter on the same examples and settings, and report correctness, RAG usage, evidence support, and regressions. The base-prompt regression set remains a quick gate, while the larger final validation set is the release check.

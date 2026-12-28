@@ -51,7 +51,7 @@ The verifier returns `SUPPORTED`, `CONTRADICTED`, or `UNKNOWN`, and the generato
 
 ## Recommended route
 
-Use `AGENTS.md` for the policy, GraphRAG Zero for retrieval, and deterministic tools for exact checks. Keep verification in the main generation path; do not add a separate verifier model to the main path because it increases latency. Use LoRA only for consistent formatting if needed.
+Use `AGENTS.md` for the policy, GraphRAG Zero for retrieval, and deterministic tools for exact checks. Keep verification in the main generation path; do not add a separate verifier model to the main path because it increases latency. Use LoRA only for consistent formatting if needed. The second evaluator model in the training workflow is offline and is not added to the main inference path. See [Training and validation design](training-validation.md) for dataset roles and final validation.
 
 ## Internal checking and CoT
 

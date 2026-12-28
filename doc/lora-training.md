@@ -59,3 +59,7 @@ Use `-ngl 0` for CPU-only training. Adjust context, batch size, and gradient che
 - Standard QLoRA pipelines: require a Transformers-compatible checkpoint and bitsandbytes rather than direct GGUF training.
 - `xyntetik-runner`: direct 4-bit GGUF LoRA training, but no AMD Vulkan path in the inspected version.
 - `ferrotensor`: Rust/wgpu trainer with Vulkan support, but uses Hugging Face model directories and lacked training evidence on this checkpoint.
+
+## Dataset and validation
+
+See [Training and validation design](training-validation.md) for the regression set, configurable dataset sizes, two-model generation, and final validation workflow.
