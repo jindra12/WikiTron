@@ -1,0 +1,191 @@
+"""Validated configuration loaded from JSON or TOML."""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any, Mapping
+
+from .resources import ResourceLimits
+
+
+def _from_dict(cls: type, values: Mapping[str, Any]):
+    if not isinstance(values, Mapping):
+        raise ValueError(f"{cls.__name__} settings must be a mapping")
+    known = {item.name for item in fields(cls)}
+    unknown = set(values) - known
+    if unknown:
+        raise ValueError(f"unknown {cls.__name__} settings: {sorted(unknown)}")
+    return cls(**dict(values))
+
+
+@dataclass(frozen=True)
+class ClientConfig:
+    url: str = "http://127.0.0.1:8000/v1"
+    model: str = "cascade"
+    api_key_env: str = "WIKITRON_API_KEY"
+    max_tokens: int = 512
+    temperature: float = 0.2
+    timeout_seconds: float = 60.0
+
+    def validate(self) -> None:
+        if not self.url or not self.model:
+            raise ValueError("client url and model are required")
+        if self.max_tokens <= 0 or self.timeout_seconds <= 0:
+            raise ValueError("client limits must be positive")
+        if not 0 <= self.temperature <= 2:
+            raise ValueError("temperature must be between 0 and 2")
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "ClientConfig":
+        return _from_dict(cls, values)
+
+
+@dataclass(frozen=True)
+class RetrieverConfig:
+    url: str = "http://127.0.0.1:8001/search"
+    timeout_seconds: float = 30.0
+
+    def validate(self) -> None:
+        if not self.url:
+            raise ValueError("retriever url is required")
+        if self.timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "RetrieverConfig":
+        return _from_dict(cls, values)
+
+
+@dataclass(frozen=True)
+class DatasetConfig:
+    base_prompt_set_size: int = 64
+    training_set_size: int = 4096
+    final_validation_set_size: int = 512
+    topics: tuple[str, ...] = (
+        "agentic coding",
+        "cybersecurity/terminal work",
+        "math/STEM",
+    )
+    adaptive: bool = True
+
+    def validate(self) -> None:
+        sizes = (
+            self.base_prompt_set_size,
+            self.training_set_size,
+            self.final_validation_set_size,
+        )
+        if any(size <= 0 for size in sizes):
+            raise ValueError("dataset sizes must be positive")
+        if not self.topics or any(not topic.strip() for topic in self.topics):
+            raise ValueError("at least one non-empty topic is required")
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "DatasetConfig":
+        values = dict(values)
+        if "topics" in values:
+            if isinstance(values["topics"], str):
+                raise ValueError("topics must be a list")
+            values["topics"] = tuple(values["topics"])
+        return _from_dict(cls, values)
+
+
+@dataclass(frozen=True)
+class TrainingConfig:
+    model_path: str = "models/model.gguf"
+    trainer_path: str = "vendor/llama-tq/build/bin/llama-finetune"
+    data_path: str = "data/train.jsonl"
+    output_prefix: str = "artifacts/adapter"
+    working_directory: str = "."
+    target_regex: str = r"attn_(q|k|v|output)\.weight|ffn_(gate|down|up)_exps\.weight"
+    rank: int = 16
+    alpha: float = 32.0
+    learning_rate: float = 1e-4
+    optimizer: str = "adamw"
+    epochs: int = 2
+    reasoning: str = "off"
+    validation_split: float = 0.05
+    early_stop: int = 0
+    stop_after: int = 0
+    gradient_checkpoint: bool = True
+    flash_attention: str = "on"
+    resources: ResourceLimits = field(default_factory=ResourceLimits)
+
+    def validate(self) -> None:
+        for name in ("model_path", "trainer_path", "data_path", "output_prefix"):
+            if not getattr(self, name):
+                raise ValueError(f"{name} is required")
+        if self.rank <= 0 or self.alpha <= 0 or self.learning_rate <= 0:
+            raise ValueError("LoRA rank, alpha, and learning rate must be positive")
+        if self.epochs <= 0:
+            raise ValueError("epochs must be positive")
+        if self.optimizer not in {"adamw", "sgd"}:
+            raise ValueError("optimizer must be adamw or sgd")
+        if self.reasoning not in {"on", "off", "auto"}:
+            raise ValueError("reasoning must be on, off, or auto")
+        if not 0 <= self.validation_split < 1:
+            raise ValueError("validation_split must be in [0, 1)")
+        if self.early_stop < 0 or self.stop_after < 0:
+            raise ValueError("early_stop and stop_after cannot be negative")
+        if self.flash_attention not in {"on", "off", "auto"}:
+            raise ValueError("flash_attention must be on, off, or auto")
+        self.resources.validate()
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "TrainingConfig":
+        values = dict(values)
+        if "resources" in values:
+            values["resources"] = ResourceLimits.from_dict(values["resources"])
+        return _from_dict(cls, values)
+
+
+@dataclass(frozen=True)
+class Settings:
+    datasets: DatasetConfig = field(default_factory=DatasetConfig)
+    trainee: ClientConfig = field(default_factory=ClientConfig)
+    verifier: ClientConfig = field(default_factory=ClientConfig)
+    retriever: RetrieverConfig = field(default_factory=RetrieverConfig)
+    training: TrainingConfig = field(default_factory=TrainingConfig)
+    verifier_command: str = ""
+
+    def validate(self) -> None:
+        if not isinstance(self.verifier_command, str):
+            raise ValueError("verifier_command must be a string")
+        self.datasets.validate()
+        self.trainee.validate()
+        self.verifier.validate()
+        self.retriever.validate()
+        self.training.validate()
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "Settings":
+        if not isinstance(values, Mapping):
+            raise ValueError("configuration must be a mapping")
+        known = {item.name for item in fields(cls)}
+        unknown = set(values) - known
+        if unknown:
+            raise ValueError(f"unknown configuration sections: {sorted(unknown)}")
+        settings = cls(
+            datasets=DatasetConfig.from_dict(values.get("datasets", {})),
+            trainee=ClientConfig.from_dict(values.get("trainee", {})),
+            verifier=ClientConfig.from_dict(values.get("verifier", {})),
+            retriever=RetrieverConfig.from_dict(values.get("retriever", {})),
+            training=TrainingConfig.from_dict(values.get("training", {})),
+            verifier_command=values.get("verifier_command", ""),
+        )
+        settings.validate()
+        return settings
+
+
+def load_config(path: str | Path) -> Settings:
+    """Load JSON or TOML and validate all sections."""
+
+    config_path = Path(path)
+    text = config_path.read_text(encoding="utf-8")
+    if config_path.suffix.lower() == ".toml":
+        values = tomllib.loads(text)
+    else:
+        values = json.loads(text)
+    return Settings.from_dict(values)

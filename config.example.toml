@@ -1,0 +1,57 @@
+# Copy this file to config.toml and adjust endpoints, model IDs, and paths.
+# verifier_command is optional; when set, it replaces the verifier chat model.
+verifier_command = ""
+
+[datasets]
+base_prompt_set_size = 64
+training_set_size = 4096
+final_validation_set_size = 512
+topics = ["agentic coding", "cybersecurity/terminal work", "math/STEM"]
+adaptive = true
+
+[trainee]
+url = "http://127.0.0.1:8000/v1"
+model = "cascade"
+api_key_env = "WIKITRON_API_KEY"
+max_tokens = 512
+temperature = 0.2
+timeout_seconds = 60
+
+[verifier]
+url = "http://127.0.0.1:8001/v1"
+model = "evaluator"
+api_key_env = "WIKITRON_API_KEY"
+max_tokens = 512
+temperature = 0
+timeout_seconds = 60
+
+[retriever]
+url = "http://127.0.0.1:8002/search"
+timeout_seconds = 30
+
+[training]
+model_path = "models/model.gguf"
+trainer_path = "vendor/llama-tq/build/bin/llama-finetune"
+data_path = "data/train.jsonl"
+output_prefix = "artifacts/adapter"
+working_directory = "."
+target_regex = 'attn_(q|k|v|output)\.weight|ffn_(gate|down|up)_exps\.weight'
+rank = 16
+alpha = 32
+learning_rate = 0.0001
+optimizer = "adamw"
+epochs = 2
+reasoning = "off"
+validation_split = 0.05
+early_stop = 0
+stop_after = 0
+gradient_checkpoint = true
+flash_attention = "on"
+
+[training.resources]
+threads = 8
+context_size = 512
+batch_size = 512
+ubatch_size = 512
+gpu_layers = 99
+timeout_seconds = 86400
