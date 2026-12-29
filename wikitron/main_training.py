@@ -17,7 +17,7 @@ from .capabilities import (
     resolve_database_path,
     run_capability_workflow,
 )
-from .clients import ChatClient, HttpRetriever, RagChatClient
+from .clients import ChatClient, HttpRetriever, RagChatClient, validator_messages
 from .config import MainTrainingConfig, TrainingConfig
 from .data import chat_example, write_jsonl
 from .pipeline import extract_json_object
@@ -131,12 +131,7 @@ def grade_answer(
     """Grade one answer through the validator's OpenAI-compatible API."""
 
     response = validator_client.complete(
-        [
-            {
-                "role": "user",
-                "content": build_grading_prompt(example, answer, run=run),
-            }
-        ],
+        validator_messages(build_grading_prompt(example, answer, run=run)),
         max_tokens=GRADING_MAX_TOKENS,
         temperature=0.0,
     )
@@ -442,6 +437,23 @@ class MainTrainingStore:
         self.connection.commit()
 
 
+def training_example(item: Mapping[str, Any], policy: str) -> dict[str, object]:
+    """Build a revision example from the baseline answer to the AGENTS/RAG answer."""
+
+    revision_prompt = (
+        f"{item['prompt']}\n\n"
+        f"Previous answer:\n{item['baseline_answer']}\n"
+        "Revise the previous answer using the AGENTS policy and Wikipedia RAG."
+    )
+    return chat_example(
+        revision_prompt,
+        item["candidate_answer"],
+        category=item["category"],
+        source="main_training",
+        policy=policy,
+    )
+
+
 def run_main_training(
     baseline_client: ChatClient,
     candidate_client: ChatClient,
@@ -453,7 +465,7 @@ def run_main_training(
     training_config: TrainingConfig | None = None,
     agents_policy: str | None = None,
 ) -> dict[str, Any]:
-    """Run baseline, optional LoRA training, AGENTS/RAG evaluation, and both gates."""
+    """Run baseline, AGENTS/RAG gate, optional LoRA training, and regression gate."""
 
     config.validate()
     if training_config is not None:
@@ -473,35 +485,35 @@ def run_main_training(
     if not output_dir.is_absolute():
         output_dir = Path(__file__).resolve().parent.parent / output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
-    rag_candidate = RagChatClient(candidate_client, retriever, policy=policy)
+    rag_trainee = RagChatClient(baseline_client, retriever, policy=policy)
     capability_config = capability_config or CapabilityConfig(database=config.database)
     run_id: int | None = None
+    adapter = None
     try:
         with MainTrainingStore(database) as store:
             run_id = store.start_run(
                 question_count=config.question_count,
                 baseline_model=_model_name(baseline_client),
-                candidate_model=_model_name(candidate_client),
+                candidate_model=_model_name(baseline_client),
                 validator_model=_model_name(validator_client),
             )
             examples: list[dict[str, Any]] = []
             seen: set[str] = set()
             weak_areas: list[str] = []
+
+            # Steps 1–3: generate questions, answer with the original trainee, and grade.
             for offset in range(0, config.question_count, config.batch_size):
                 count = min(config.batch_size, config.question_count - offset)
                 response = validator_client.complete(
-                    [
-                        {
-                            "role": "user",
-                            "content": build_question_generation_prompt(
-                                count,
-                                offset,
-                                weak_areas=weak_areas,
-                                previous_prompts=[item["prompt"] for item in examples[-32:]],
-                                model_name=_model_name(baseline_client),
-                            ),
-                        }
-                    ],
+                    validator_messages(
+                        build_question_generation_prompt(
+                            count,
+                            offset,
+                            weak_areas=weak_areas,
+                            previous_prompts=[item["prompt"] for item in examples[-32:]],
+                            model_name=_model_name(baseline_client),
+                        )
+                    ),
                     max_tokens=GENERATION_MAX_TOKENS,
                 )
                 batch = parse_question_batch(response, count)
@@ -537,40 +549,23 @@ def run_main_training(
                 )
                 weak_areas = _weak_areas(examples)
 
-            training_path = output_dir / "train.jsonl"
-            write_jsonl(
-                training_path,
-                (
-                    chat_example(
-                        item["prompt"],
-                        item["answer"],
-                        category=item["category"],
-                        source="main_training",
-                        policy=policy,
-                    )
-                    for item in examples
-                ),
-            )
-            adapter = None
-            if training_config is not None:
-                adapter = str(train(replace(training_config, data_path=str(training_path))))
-
+            # Steps 4–5: the same trainee answers with AGENTS/RAG, then the validator grades.
             for index, item in enumerate(examples):
-                candidate_answer = rag_candidate.complete(
+                rag_answer = rag_trainee.complete(
                     [{"role": "user", "content": item["prompt"]}]
                 )
-                if not candidate_answer.strip():
-                    raise ValueError("candidate model returned an empty answer")
+                if not rag_answer.strip():
+                    raise ValueError("AGENTS/RAG model returned an empty answer")
                 verdict = grade_answer(
                     validator_client,
                     item,
-                    candidate_answer,
+                    rag_answer,
                     run="candidate",
                 )
                 store.add_candidate_result(
-                    run_id, index, candidate_answer, verdict, rag_candidate.last_evidence
+                    run_id, index, rag_answer, verdict, rag_trainee.last_evidence
                 )
-                examples[index]["candidate_answer"] = candidate_answer
+                examples[index]["candidate_answer"] = rag_answer
                 examples[index]["candidate_verdict"] = verdict
 
             baseline_ratings = [item["baseline_verdict"]["rating"] for item in examples]
@@ -594,6 +589,16 @@ def run_main_training(
         regression = None
         overall_passed = improvement_passed
         if improvement_passed:
+            # Step 6: train only after the AGENTS/RAG improvement gate passes.
+            training_path = output_dir / "train.jsonl"
+            write_jsonl(
+                training_path,
+                (training_example(item, policy) for item in examples),
+            )
+            if training_config is not None:
+                adapter = str(train(replace(training_config, data_path=str(training_path))))
+
+            rag_candidate = RagChatClient(candidate_client, retriever, policy=policy)
             regression = run_capability_workflow(
                 baseline_client,
                 rag_candidate,

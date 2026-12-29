@@ -97,7 +97,9 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(len(examples), 3)
         self.assertEqual(len(client.calls), 2)
         self.assertEqual(client.calls[0][1]["max_tokens"], 8192)
-        self.assertIn("p1", client.calls[1][0][0]["content"])
+        self.assertIn("p1", client.calls[1][0][-1]["content"])
+        self.assertEqual(client.calls[1][0][0]["role"], "system")
+        self.assertIn("internet", client.calls[1][0][0]["content"])
         duplicate = GenerationClient(
             [
                 json.dumps(

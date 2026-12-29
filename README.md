@@ -123,9 +123,9 @@ The rating gate is `candidate mean >= baseline mean - 2 × baseline population s
 
 ## Main validator-driven training
 
-The `main-train` command runs the full baseline and AGENTS/Wikipedia-RAG experiment. It generates **3,000 questions by default** (configurable with `--questions` or `question_count`), using bounded validator batches. WikiTron calls the validator with ordinary OpenAI-compatible chat requests; the initial validator connection test still asks only for exactly `Hello`.
+The `main-train` command runs the full baseline and AGENTS/Wikipedia-RAG experiment. It generates **3,000 questions by default** (configurable with `--questions` or `question_count`), using bounded validator batches. The validator receives a system prompt requiring online verification from a reputable source (preferably Wikipedia-like), forbidding unverified test questions, and requiring it to stop when internet access is unavailable. WikiTron calls the validator with ordinary OpenAI-compatible chat requests; the initial validator connection test still asks only for exactly `Hello`.
 
-The root `AGENTS.md` policy requires the candidate to doubt everything it knows and to look up every fact in the Wikipedia vector RAG, including extremely basic facts. The candidate run uses the configured Wikipedia retriever and sends the policy as a system message. The validator performs its own research through its configured tools; WikiTron does not hardcode a validator search provider.
+The root `AGENTS.md` policy requires the original trainee to doubt everything it knows and to look up every fact in the Wikipedia vector RAG, including extremely basic facts. The workflow first answers and grades the baseline, then answers and grades the AGENTS/RAG run. Only after the improvement gate passes does it train LoRA on revision examples containing the baseline answer and the AGENTS/RAG answer. The validator performs its own research through its configured tools; WikiTron does not hardcode a validator search provider.
 
 Set up the persistent configuration and result tables with:
 
@@ -145,12 +145,12 @@ pyenv exec python -m wikitron --config config.toml main-train
 pyenv exec python -m wikitron --config config.toml main-train --questions 4 --skip-training
 ```
 
-The workflow stores progress incrementally in `data/capabilities.sqlite3` (or the configured database), writes generated data under `data/main-training/`, and records baseline/candidate answers, validator sources, ratings, and Wikipedia retrieval evidence. It performs these gates:
+The workflow stores progress incrementally in `data/capabilities.sqlite3` (or the configured database), writes generated data under `data/main-training/`, and records baseline/AGENTS-RAG answers, validator sources, ratings, and Wikipedia retrieval evidence. It performs these gates:
 
-1. **Improvement:** the AGENTS/RAG mean must be at least `baseline mean + 2.5 × baseline population standard deviation` (configurable with `improvement_std_dev`). If this fails, the run stops before the regression suite.
-2. **64-script non-regression:** the existing capability workflow compares the original and AGENTS/RAG models on the same 64 prompts. The candidate mean must be at least `baseline mean - 2 × baseline population standard deviation` (configurable with `regression_std_dev`). Both gates must pass for a successful command exit.
+1. **Improvement:** the AGENTS/RAG mean must be at least `baseline mean + 2.5 × baseline population standard deviation` (configurable with `improvement_std_dev`). If this fails, the run stops before LoRA training and the regression suite.
+2. **64-script non-regression:** after the optional LoRA training step, the existing capability workflow compares the original and configured candidate models on the same 64 prompts. The candidate mean must be at least `baseline mean - 2 × baseline population standard deviation` (configurable with `regression_std_dev`). Both gates must pass for a successful command exit.
 
-By default, training uses `[training]` and the candidate uses `[trainee]` or `[capabilities.candidate]`. To evaluate a separately served LoRA adapter, configure `[main_training.candidate]`; WikiTron does not restart or reconfigure the serving stack automatically.
+By default, training uses `[training]` and the regression candidate uses `[trainee]` or `[capabilities.candidate]`. To evaluate a separately served LoRA adapter, configure `[main_training.candidate]`; WikiTron does not restart or reconfigure the serving stack automatically.
 
 ## Wikipedia GraphRAG
 

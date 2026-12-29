@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from wikitron.clients import RagChatClient
-from wikitron.config import CapabilityConfig, MainTrainingConfig, load_config
+from wikitron.config import CapabilityConfig, MainTrainingConfig, TrainingConfig, load_config
 from wikitron.main_training import (
     MainTrainingStore,
     grade_answer,
@@ -19,13 +19,19 @@ from wikitron.main_training import (
 
 
 class FakeClient:
-    def __init__(self, model="model", answer="answer"):
+    def __init__(self, model="model", answer="answer", rag_answer=None):
         self.config = SimpleNamespace(model=model)
         self.answer = answer
+        self.rag_answer = rag_answer
         self.calls = []
 
     def complete(self, messages, **kwargs):
         self.calls.append((messages, kwargs))
+        if self.rag_answer is not None and any(
+            message.get("role") == "system" and message.get("content") == "Doubt everything"
+            for message in messages
+        ):
+            return self.rag_answer
         return self.answer
 
 
@@ -91,9 +97,10 @@ class MainTrainingTests(unittest.TestCase):
         self.assertEqual(retriever.calls, [("basic fact", 3)])
 
     def test_grade_answer_uses_validator_api(self):
-        validator = FakeClient()
-        validator.complete = lambda messages, **kwargs: json.dumps(
-            {"rating": 80, "correct": True, "reason": "ok", "sources": []}
+        validator = FakeClient(
+            answer=json.dumps(
+                {"rating": 80, "correct": True, "reason": "ok", "sources": []}
+            )
         )
         result = grade_answer(
             validator,
@@ -102,6 +109,11 @@ class MainTrainingTests(unittest.TestCase):
             run="baseline",
         )
         self.assertEqual(result["rating"], 80)
+        messages = validator.calls[0][0]
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertIn("reputable source", messages[0]["content"])
+        self.assertIn("internet", messages[0]["content"])
+        self.assertEqual(messages[1]["role"], "user")
 
     def test_workflow_persists_results_and_passes_both_gates(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -113,25 +125,50 @@ class MainTrainingTests(unittest.TestCase):
                 database=str(database),
                 output_dir=str(root / "output"),
             )
+            model = root / "model.gguf"
+            trainer = root / "trainer"
+            model.write_text("model", encoding="utf-8")
+            trainer.write_text("trainer", encoding="utf-8")
+            training_config = TrainingConfig(
+                model_path=str(model),
+                trainer_path=str(trainer),
+                output_prefix=str(root / "adapter"),
+            )
             regression = {"run_id": 99, "passed": True, "threshold": 61}
             with patch(
                 "wikitron.main_training.grade_answer",
                 side_effect=[verdict(60), verdict(80), verdict(90), verdict(100)],
             ), patch(
                 "wikitron.main_training.run_capability_workflow", return_value=regression
-            ) as regression_run:
+            ) as regression_run, patch(
+                "wikitron.main_training.train", return_value=Path("adapter")
+            ) as train_run:
                 result = run_main_training(
-                    FakeClient("baseline", "base answer"),
-                    FakeClient("candidate", "candidate answer"),
+                    FakeClient("baseline", "base answer", rag_answer="rag answer"),
+                    FakeClient("candidate", "candidate answer", rag_answer="candidate rag answer"),
                     FakeValidator(),
                     FakeRetriever(),
                     config,
                     capability_config=CapabilityConfig(count=1, database=str(database)),
+                    training_config=training_config,
                     agents_policy="Doubt everything",
                 )
             self.assertTrue(result["passed"])
             self.assertEqual(result["improvement_threshold"], 95)
             self.assertEqual(regression_run.call_args.kwargs["regression_std_dev"], 2.0)
+            train_run.assert_called_once()
+            self.assertEqual(
+                train_run.call_args.args[0].data_path,
+                str(root / "output" / "train.jsonl"),
+            )
+            training_rows = [
+                json.loads(line)
+                for line in (root / "output" / "train.jsonl").read_text().splitlines()
+            ]
+            self.assertEqual(len(training_rows), 2)
+            self.assertIn("base answer", training_rows[0]["messages"][1]["content"])
+            self.assertEqual(training_rows[0]["messages"][-1]["content"], "rag answer")
+            self.assertNotEqual(training_rows[0]["messages"][-1]["content"], "reference one")
             with sqlite3.connect(database) as connection:
                 run = connection.execute(
                     "SELECT status, passed, regression_run_id, regression_passed "
@@ -145,9 +182,8 @@ class MainTrainingTests(unittest.TestCase):
             self.assertEqual([row[:2] for row in rows], [(60, 90), (80, 100)])
             self.assertTrue(all(row[2] for row in rows))
             self.assertTrue((root / "output" / "baseline.jsonl").exists())
-            self.assertTrue((root / "output" / "train.jsonl").exists())
 
-    def test_improvement_failure_skips_regression(self):
+    def test_improvement_failure_skips_training_and_regression(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             database = root / "results.sqlite3"
@@ -157,10 +193,21 @@ class MainTrainingTests(unittest.TestCase):
                 database=str(database),
                 output_dir=str(root / "output"),
             )
+            model = root / "model.gguf"
+            trainer = root / "trainer"
+            model.write_text("model", encoding="utf-8")
+            trainer.write_text("trainer", encoding="utf-8")
+            training_config = TrainingConfig(
+                model_path=str(model),
+                trainer_path=str(trainer),
+                output_prefix=str(root / "adapter"),
+            )
             with patch(
                 "wikitron.main_training.grade_answer",
                 side_effect=[verdict(50), verdict(40)],
-            ), patch("wikitron.main_training.run_capability_workflow") as regression_run:
+            ), patch("wikitron.main_training.run_capability_workflow") as regression_run, patch(
+                "wikitron.main_training.train"
+            ) as train_run:
                 with patch(
                     "wikitron.main_training.parse_question_batch",
                     return_value=[{"prompt": "p", "answer": "a", "category": "history"}],
@@ -171,11 +218,14 @@ class MainTrainingTests(unittest.TestCase):
                         FakeValidator(),
                         FakeRetriever(),
                         config,
+                        training_config=training_config,
                         agents_policy="Doubt everything",
                     )
             self.assertFalse(result["passed"])
             self.assertIsNone(result["regression"])
             regression_run.assert_not_called()
+            train_run.assert_not_called()
+            self.assertFalse((root / "output" / "train.jsonl").exists())
             with sqlite3.connect(database) as connection:
                 status = connection.execute("SELECT status FROM main_training_runs").fetchone()[0]
             self.assertEqual(status, "stopped")

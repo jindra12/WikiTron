@@ -9,7 +9,7 @@ import statistics
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from .clients import ChatClient
+from .clients import ChatClient, validator_messages
 from .config import CapabilityConfig
 from .pipeline import extract_json_object
 
@@ -73,17 +73,14 @@ def generate_examples(client: ChatClient, config: CapabilityConfig) -> list[dict
         count = min(config.batch_size, config.count - offset)
         previous = [example["prompt"] for example in examples]
         response = client.complete(
-            [
-                {
-                    "role": "user",
-                    "content": build_generation_prompt(
-                        config.capabilities,
-                        count,
-                        offset=offset,
-                        previous_prompts=previous,
-                    ),
-                }
-            ],
+            validator_messages(
+                build_generation_prompt(
+                    config.capabilities,
+                    count,
+                    offset=offset,
+                    previous_prompts=previous,
+                )
+            ),
             max_tokens=GENERATION_MAX_TOKENS,
         )
         batch = parse_generated_examples(response, count)
@@ -154,12 +151,7 @@ def rate_answers(
     """Rate both model answers with one validator request."""
 
     response = client.complete(
-        [
-            {
-                "role": "user",
-                "content": build_rating_prompt(example, baseline_answer, candidate_answer),
-            }
-        ],
+        validator_messages(build_rating_prompt(example, baseline_answer, candidate_answer)),
         max_tokens=VALIDATION_MAX_TOKENS,
         temperature=0.0,
     )

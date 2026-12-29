@@ -13,6 +13,23 @@ from .config import ClientConfig, RetrieverConfig
 from .env import read_env_file
 
 
+VALIDATOR_SYSTEM_PROMPT = (
+    "You are the WikiTron validator. Verify each answer online from a reputable source, "
+    "preferably a source similar to Wikipedia. Do not add unverified test questions or grade "
+    "unverified answers. If you do not have access to the internet, shut down the validation "
+    "run immediately and report that online verification is unavailable."
+)
+
+
+def validator_messages(content: str) -> list[dict[str, str]]:
+    """Wrap a validator request with its online-verification policy."""
+
+    return [
+        {"role": "system", "content": VALIDATOR_SYSTEM_PROMPT},
+        {"role": "user", "content": content},
+    ]
+
+
 class ClientError(RuntimeError):
     """An HTTP response was unavailable or had an unexpected shape."""
 
