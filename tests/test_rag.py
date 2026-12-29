@@ -94,6 +94,8 @@ input:
             self.assertIn("type: jsonl", text)
             self.assertIn("title_column: title", text)
             self.assertEqual(text.count("api_base: http://localhost:8000/v1"), 2)
+            configure_settings(path, RagConfig())
+            self.assertNotIn("api_base:", path.read_text())
 
 
 if __name__ == "__main__":

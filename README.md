@@ -78,7 +78,7 @@ The size presets select bounded sets of Wikimedia multistream shards. Exact arti
 | `medium` | First two article shards |
 | `large` | First five article shards |
 
-Every workspace is stored under the gitignored `rag/<size>/` directory. It contains the downloaded dumps, `input/wikipedia.jsonl`, GraphRAG settings, cache, and index output. Existing downloads and matching conversion/index manifests are reused; `--force` reconverts and reindexes. Use `--skip-download` for an offline rerun and `--skip-index` to prepare only the input bundle.
+By default, every workspace is stored under the gitignored `rag/<size>/` directory in the repository (relative roots are resolved from the repository root). It contains the downloaded dumps, `input/wikipedia.jsonl`, GraphRAG settings, cache, and index output. Existing downloads and matching conversion/index manifests are reused; `--force` reconverts and reindexes. Use `--skip-download` for an offline rerun and `--skip-index` to prepare only the input bundle.
 
 Run the installer with a selected bundle size:
 

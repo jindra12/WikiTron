@@ -205,6 +205,12 @@ def _set_model_settings(lines: list[str], section: str, model: str, api_base: st
         raise RagError(f"GraphRAG settings have no model name in {section}")
     lines[model_index] = f"    model: {model}"
     if not api_base:
+        api_index = next(
+            (index for index in range(model_index + 1, end) if lines[index].startswith("    api_base:")),
+            None,
+        )
+        if api_index is not None:
+            del lines[api_index]
         return
     api_index = next(
         (index for index in range(model_index + 1, end) if lines[index].startswith("    api_base:")),
@@ -262,6 +268,13 @@ def _index_marker_matches(
     )
 
 
+def _workspace_path(config: RagConfig) -> Path:
+    root = Path(config.root)
+    if not root.is_absolute():
+        root = Path(__file__).resolve().parent.parent / root
+    return root / config.size
+
+
 def initialize_rag(
     config: RagConfig,
     *,
@@ -272,7 +285,7 @@ def initialize_rag(
     """Download, convert, and index a selected Wikipedia bundle."""
 
     config.validate()
-    workspace = Path(config.root) / config.size
+    workspace = _workspace_path(config)
     workspace.mkdir(parents=True, exist_ok=True)
     source = _load_sources(workspace, config, force)
     urls = source["urls"]
