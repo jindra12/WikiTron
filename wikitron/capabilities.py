@@ -110,8 +110,7 @@ def build_rating_prompt(
         "candidate_answer": candidate_answer,
     }
     return (
-        "You are validating a capability regression test. Use the google_search tool "
-        "to verify factual claims when the tool is available. Look specifically for the "
+        "You are validating a capability regression test. Look specifically for the "
         "stated ability in both answers. Compare them with the reference answer, "
         "allowing equivalent correct answers. Rate each answer from 0 to 100, where "
         "100 is excellent and 0 is unusable. Return only a JSON object with 'baseline' "

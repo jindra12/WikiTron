@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from wikitron.clients import RagChatClient, ToolCallingChatClient
+from wikitron.clients import RagChatClient
 from wikitron.config import CapabilityConfig, MainTrainingConfig, load_config
 from wikitron.main_training import (
     MainTrainingStore,
@@ -42,15 +42,6 @@ class FakeValidator(FakeClient):
         )
 
 
-class FakeSearch:
-    def __init__(self):
-        self.calls = []
-
-    def search(self, query, *, limit=5):
-        self.calls.append((query, limit))
-        return [{"title": "Google", "link": "https://example.test", "snippet": "evidence"}]
-
-
 class FakeRetriever:
     def __init__(self):
         self.calls = []
@@ -66,7 +57,6 @@ def verdict(rating):
         "correct": rating >= 50,
         "reason": "graded",
         "sources": ["https://example.test"],
-        "evidence": [{"snippet": "Google evidence"}],
     }
 
 
@@ -90,43 +80,6 @@ class MainTrainingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_grade_verdict('{"rating": 101, "correct": true}')
 
-    def test_tool_calling_client_returns_tool_result_to_validator(self):
-        class RawClient:
-            config = SimpleNamespace(model="validator")
-
-            def __init__(self):
-                self.responses = [
-                    {
-                        "role": "assistant",
-                        "content": None,
-                        "tool_calls": [
-                            {
-                                "id": "call-1",
-                                "function": {
-                                    "name": "google_search",
-                                    "arguments": '{"query": "fact"}',
-                                },
-                            }
-                        ],
-                    },
-                    {"role": "assistant", "content": "finished"},
-                ]
-                self.calls = []
-
-            def complete_message(self, messages, **kwargs):
-                self.calls.append((messages, kwargs))
-                return self.responses.pop(0)
-
-        raw = RawClient()
-        client = ToolCallingChatClient(
-            raw, [{"type": "function"}], lambda call: {"results": ["evidence"]}
-        )
-        self.assertEqual(client.complete([{"role": "user", "content": "question"}]), "finished")
-        self.assertEqual(len(raw.calls), 2)
-        self.assertEqual(raw.calls[1][0][-1]["role"], "tool")
-        self.assertIn("evidence", raw.calls[1][0][-1]["content"])
-        self.assertIn("tools", raw.calls[0][1])
-
     def test_rag_client_retrieves_and_adds_policy(self):
         tested = FakeClient()
         retriever = FakeRetriever()
@@ -137,22 +90,18 @@ class MainTrainingTests(unittest.TestCase):
         self.assertIn("Wikipedia evidence", messages[1]["content"])
         self.assertEqual(retriever.calls, [("basic fact", 3)])
 
-    def test_grade_answer_uses_google_evidence(self):
+    def test_grade_answer_uses_validator_api(self):
         validator = FakeClient()
         validator.complete = lambda messages, **kwargs: json.dumps(
             {"rating": 80, "correct": True, "reason": "ok", "sources": []}
         )
-        search = FakeSearch()
         result = grade_answer(
             validator,
-            search,
             {"prompt": "question", "answer": "reference", "category": "history"},
             "answer",
             run="baseline",
-            result_limit=2,
         )
         self.assertEqual(result["rating"], 80)
-        self.assertEqual(search.calls, [("question", 2)])
 
     def test_workflow_persists_results_and_passes_both_gates(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -176,7 +125,6 @@ class MainTrainingTests(unittest.TestCase):
                     FakeClient("candidate", "candidate answer"),
                     FakeValidator(),
                     FakeRetriever(),
-                    FakeSearch(),
                     config,
                     capability_config=CapabilityConfig(count=1, database=str(database)),
                     agents_policy="Doubt everything",
@@ -213,7 +161,6 @@ class MainTrainingTests(unittest.TestCase):
                 "wikitron.main_training.grade_answer",
                 side_effect=[verdict(50), verdict(40)],
             ), patch("wikitron.main_training.run_capability_workflow") as regression_run:
-                # The fake validator returns two examples, so use a one-example response.
                 with patch(
                     "wikitron.main_training.parse_question_batch",
                     return_value=[{"prompt": "p", "answer": "a", "category": "history"}],
@@ -223,7 +170,6 @@ class MainTrainingTests(unittest.TestCase):
                         FakeClient("candidate", "candidate"),
                         FakeValidator(),
                         FakeRetriever(),
-                        FakeSearch(),
                         config,
                         agents_policy="Doubt everything",
                     )

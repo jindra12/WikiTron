@@ -35,15 +35,6 @@ output_dir = "data/main-training"
 agents_policy_path = "AGENTS.md"
 improvement_std_dev = 2.5
 regression_std_dev = 2.0
-max_tool_rounds = 8
-
-[main_training.search]
-# Google Custom Search JSON API credentials are read from the environment or .env.
-api_key_env = "GOOGLE_API_KEY"
-cx_env = "GOOGLE_CX"
-endpoint = "https://www.googleapis.com/customsearch/v1"
-timeout_seconds = 30
-results = 5
 # Optional model overrides; by default the main run uses [trainee] and the
 # capability candidate override when present.
 # [main_training.baseline]

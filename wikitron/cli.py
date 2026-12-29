@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Sequence
 
 from .capabilities import run_capability_workflow
-from .clients import ChatClient, ClientError, GoogleSearch, HttpRetriever, ToolCallingChatClient
+from .clients import ChatClient, ClientError, HttpRetriever
 from .config import RAG_BUNDLE_SIZES, Settings, load_config
 from .main_training import run_main_training
 from .data import read_jsonl, write_jsonl
@@ -84,16 +84,9 @@ def _write_evaluation(path: str | Path, results: list[dict]) -> None:
 
 
 def make_validator_client(settings: Settings):
-    """Build the tool-enabled validator used by every chat-based workflow."""
+    """Build the validator from its OpenAI-compatible endpoint only."""
 
-    search = GoogleSearch(settings.main_training.search)
-    client = ToolCallingChatClient(
-        ChatClient(settings.verifier),
-        [search.tool_definition()],
-        search.execute_tool_call,
-        max_rounds=settings.main_training.max_tool_rounds,
-    )
-    return client, search
+    return ChatClient(settings.verifier)
 
 
 def make_verifier(settings: Settings):
@@ -104,7 +97,7 @@ def make_verifier(settings: Settings):
             settings.verifier_command,
             timeout_seconds=settings.verifier.timeout_seconds,
         )
-    validator, _ = make_validator_client(settings)
+    validator = make_validator_client(settings)
     return ChatVerifier(validator)
 
 
@@ -127,13 +120,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             candidate_config = (
                 main_config.candidate or settings.capabilities.candidate or settings.trainee
             )
-            validator, search = make_validator_client(settings)
+            validator = make_validator_client(settings)
             result = run_main_training(
                 ChatClient(baseline_config),
                 ChatClient(candidate_config),
                 validator,
                 HttpRetriever(settings.retriever),
-                search,
                 main_config,
                 capability_config=settings.capabilities,
                 training_config=None if args.skip_training else settings.training,
@@ -163,7 +155,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = run_capability_workflow(
                 ChatClient(capability_config.baseline or settings.trainee),
                 ChatClient(capability_config.candidate or settings.trainee),
-                make_validator_client(settings)[0],
+                make_validator_client(settings),
                 capability_config,
             )
             print(

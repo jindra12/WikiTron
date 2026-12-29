@@ -17,7 +17,7 @@ from .capabilities import (
     resolve_database_path,
     run_capability_workflow,
 )
-from .clients import ChatClient, GoogleSearch, HttpRetriever, RagChatClient
+from .clients import ChatClient, HttpRetriever, RagChatClient
 from .config import MainTrainingConfig, TrainingConfig
 from .data import chat_example, write_jsonl
 from .pipeline import extract_json_object
@@ -35,17 +35,17 @@ def build_question_generation_prompt(
     previous_prompts: Sequence[str] = (),
     model_name: str = "tested model",
 ) -> str:
-    """Ask the tool-enabled validator for a verified question/answer batch."""
+    """Ask the validator for a verified question/answer batch."""
 
     if count <= 0 or offset < 0:
         raise ValueError("question batch count must be positive and offset non-negative")
     weak_text = ", ".join(weak_areas) if weak_areas else "medicine, history, geography, and other weak areas"
     return (
-        f"You are the WikiTron validator. Use the google_search tool to research reliable "
+        f"You are the WikiTron validator. Research reliable "
         f"sources before writing reference answers. Identify what {model_name} is likely "
         f"to get wrong. Target these weak areas: {weak_text}. Create exactly {count} diverse, "
         f"self-contained questions {offset + 1} through {offset + count}. Each answer must be "
-        "correct, concise, and supported by Google sources. Do not repeat previous prompts.\n"
+        "correct, concise, and supported by sources. Do not repeat previous prompts.\n"
         "Return only a JSON object with an 'examples' list of exactly the requested number "
         "of objects. Each object must have non-empty string fields 'prompt', 'answer', and "
         "'category'. Use a short subject category such as medicine, history, or geography.\n"
@@ -80,20 +80,18 @@ def build_grading_prompt(
     answer: str,
     *,
     run: str,
-    evidence: Sequence[Mapping[str, Any]] = (),
 ) -> str:
-    """Build a Google-grounded 0–100 correctness grading request."""
+    """Build a provider-neutral 0–100 correctness grading request."""
 
     payload = {
         "run": run,
         "question": example["prompt"],
         "reference_answer": example["answer"],
         "model_answer": answer,
-        "google_evidence": list(evidence),
     }
     return (
-        "You are the WikiTron validator. Use the google_search tool to verify the "
-        "factual claims in the model answer; do not trust the reference answer blindly. "
+        "You are the WikiTron validator. Verify the factual claims in the model answer; "
+        "do not trust the reference answer blindly. "
         "Rate correctness from 0 to 100, where 100 is fully correct and supported and 0 "
         "is unusable. Return only a JSON object with numeric 'rating', boolean 'correct', "
         "string 'reason', and a 'sources' list of strings.\n"
@@ -125,29 +123,24 @@ def parse_grade_verdict(text: str) -> dict[str, Any]:
 
 def grade_answer(
     validator_client: ChatClient,
-    search: GoogleSearch,
     example: Mapping[str, str],
     answer: str,
     *,
     run: str,
-    result_limit: int = 5,
 ) -> dict[str, Any]:
-    """Grade one answer using Google evidence and a tool-enabled validator."""
+    """Grade one answer through the validator's OpenAI-compatible API."""
 
-    evidence = search.search(example["prompt"], limit=result_limit)
     response = validator_client.complete(
         [
             {
                 "role": "user",
-                "content": build_grading_prompt(
-                    example, answer, run=run, evidence=evidence
-                ),
+                "content": build_grading_prompt(example, answer, run=run),
             }
         ],
         max_tokens=GRADING_MAX_TOKENS,
         temperature=0.0,
     )
-    return {**parse_grade_verdict(response), "evidence": evidence}
+    return parse_grade_verdict(response)
 
 
 def load_agents_policy(path: str | Path) -> str:
@@ -203,17 +196,6 @@ def update_main_training_config(path: str | Path, config: MainTrainingConfig) ->
                 "agents_policy_path": config.agents_policy_path,
                 "improvement_std_dev": config.improvement_std_dev,
                 "regression_std_dev": config.regression_std_dev,
-                "max_tool_rounds": config.max_tool_rounds,
-            },
-        ),
-        _config_block(
-            "main_training.search",
-            {
-                "api_key_env": config.search.api_key_env,
-                "cx_env": config.search.cx_env,
-                "endpoint": config.search.endpoint,
-                "timeout_seconds": config.search.timeout_seconds,
-                "results": config.search.results,
             },
         ),
     ]
@@ -372,7 +354,7 @@ class MainTrainingStore:
                 verdict["rating"],
                 int(verdict["correct"]),
                 verdict["reason"],
-                json.dumps(verdict["evidence"], ensure_ascii=False),
+                json.dumps(verdict.get("sources", []), ensure_ascii=False),
             ),
         )
         self.connection.commit()
@@ -397,7 +379,7 @@ class MainTrainingStore:
                 verdict["rating"],
                 int(verdict["correct"]),
                 verdict["reason"],
-                json.dumps(rag_evidence, ensure_ascii=False, default=str),
+                json.dumps({"sources": verdict.get("sources", []), "retrieval": rag_evidence}, ensure_ascii=False, default=str),
                 run_id,
                 index,
             ),
@@ -465,7 +447,6 @@ def run_main_training(
     candidate_client: ChatClient,
     validator_client: ChatClient,
     retriever: HttpRetriever,
-    search: GoogleSearch,
     config: MainTrainingConfig,
     *,
     capability_config: CapabilityConfig | None = None,
@@ -475,9 +456,6 @@ def run_main_training(
     """Run baseline, optional LoRA training, AGENTS/RAG evaluation, and both gates."""
 
     config.validate()
-    validate_credentials = getattr(search, "validate_credentials", None)
-    if validate_credentials is not None:
-        validate_credentials()
     if training_config is not None:
         training_config.validate()
         for label, value in (
@@ -538,11 +516,9 @@ def run_main_training(
                         raise ValueError("baseline model returned an empty answer")
                     verdict = grade_answer(
                         validator_client,
-                        search,
                         item,
                         baseline_answer,
                         run="baseline",
-                        result_limit=config.search.results,
                     )
                     index = len(examples)
                     store.add_baseline_result(run_id, index, item, baseline_answer, verdict)
@@ -587,11 +563,9 @@ def run_main_training(
                     raise ValueError("candidate model returned an empty answer")
                 verdict = grade_answer(
                     validator_client,
-                    search,
                     item,
                     candidate_answer,
                     run="candidate",
-                    result_limit=config.search.results,
                 )
                 store.add_candidate_result(
                     run_id, index, candidate_answer, verdict, rag_candidate.last_evidence

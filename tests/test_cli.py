@@ -64,12 +64,12 @@ class CliTests(unittest.TestCase):
             "passed": True,
             "database": "results.sqlite3",
         }
-        with patch("wikitron.cli.make_validator_client", return_value=(object(), object())), patch(
+        with patch("wikitron.cli.make_validator_client", return_value=object()), patch(
             "wikitron.cli.run_main_training", return_value=result
         ) as workflow, patch("builtins.print"):
             status = main(["main-train", "--questions", "2", "--skip-training"])
         self.assertEqual(status, 0)
-        self.assertEqual(workflow.call_args.args[5].question_count, 2)
+        self.assertEqual(workflow.call_args.args[4].question_count, 2)
         self.assertIsNone(workflow.call_args.kwargs["training_config"])
 
 

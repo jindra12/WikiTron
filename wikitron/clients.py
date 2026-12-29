@@ -7,10 +7,9 @@ import os
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from .config import ClientConfig, RetrieverConfig, SearchConfig
+from .config import ClientConfig, RetrieverConfig
 from .env import read_env_file
 
 
@@ -63,25 +62,19 @@ class ChatClient:
     def __init__(self, config: ClientConfig):
         self.config = config
 
-    def complete_message(
+    def complete(
         self,
         messages: Sequence[Mapping[str, Any]],
         *,
         max_tokens: int | None = None,
         temperature: float | None = None,
-        tools: Sequence[Mapping[str, Any]] | None = None,
-        tool_choice: str | None = None,
-    ) -> Mapping[str, Any]:
+    ) -> str:
         payload = {
             "model": self.config.model,
             "messages": list(messages),
             "max_tokens": max_tokens or self.config.max_tokens,
             "temperature": self.config.temperature if temperature is None else temperature,
         }
-        if tools is not None:
-            payload["tools"] = list(tools)
-        if tool_choice is not None:
-            payload["tool_choice"] = tool_choice
         api_key = ""
         if self.config.api_key_env:
             api_key = os.environ.get(self.config.api_key_env, "")
@@ -97,24 +90,9 @@ class ChatClient:
             timeout_seconds=self.config.timeout_seconds,
         )
         try:
-            message = response["choices"][0]["message"]
+            content = response["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise ClientError("chat response has no choices[0].message") from exc
-        if not isinstance(message, Mapping):
-            raise ClientError("chat response message is not an object")
-        return message
-
-    def complete(
-        self,
-        messages: Sequence[Mapping[str, Any]],
-        *,
-        max_tokens: int | None = None,
-        temperature: float | None = None,
-    ) -> str:
-        message = self.complete_message(
-            messages, max_tokens=max_tokens, temperature=temperature
-        )
-        content = message.get("content")
+            raise ClientError("chat response has no choices[0].message.content") from exc
         if not isinstance(content, str):
             raise ClientError("chat response content is not a string")
         return content
@@ -138,168 +116,6 @@ class HttpRetriever:
         if not isinstance(results, list):
             raise ClientError("retriever response must be a list or contain results")
         return results
-
-
-def get_json(
-    url: str,
-    *,
-    api_key: str | None = None,
-    timeout_seconds: float = 30.0,
-) -> Any:
-    """GET a JSON endpoint with the same error reporting as chat requests."""
-
-    headers = {"Accept": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    request = Request(url, headers=headers, method="GET")
-    try:
-        with urlopen(request, timeout=timeout_seconds) as response:
-            raw = response.read()
-    except HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace").strip()
-        raise ClientError(f"HTTP {exc.code} from {url}: {detail}") from exc
-    except (URLError, TimeoutError) as exc:
-        raise ClientError(f"could not reach {url}: {exc}") from exc
-    try:
-        return json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise ClientError(f"invalid JSON response from {url}") from exc
-
-
-class GoogleSearch:
-    """Google Custom Search JSON API exposed as a validator tool."""
-
-    def __init__(self, config: SearchConfig):
-        self.config = config
-        config.validate()
-
-    def _credential(self, name: str) -> str:
-        value = os.environ.get(name, "")
-        if value:
-            return value
-        env_path = Path(__file__).resolve().parent.parent / ".env"
-        return read_env_file(env_path).get(name, "")
-
-    def validate_credentials(self) -> tuple[str, str]:
-        api_key = self._credential(self.config.api_key_env)
-        cx = self._credential(self.config.cx_env)
-        if not api_key or not cx:
-            raise ClientError(
-                f"Google Custom Search requires {self.config.api_key_env} and {self.config.cx_env}"
-            )
-        return api_key, cx
-
-    def search(self, query: str, *, limit: int | None = None) -> list[dict[str, str]]:
-        if not query.strip():
-            raise ValueError("Google search query cannot be empty")
-        count = self.config.results if limit is None else limit
-        if count <= 0:
-            raise ValueError("Google search result count must be positive")
-        api_key, cx = self.validate_credentials()
-        url = f"{self.config.endpoint}?{urlencode({'key': api_key, 'cx': cx, 'q': query, 'num': count})}"
-        response = get_json(url, timeout_seconds=self.config.timeout_seconds)
-        items = response.get("items", []) if isinstance(response, Mapping) else None
-        if not isinstance(items, list):
-            raise ClientError("Google search response must contain an items list")
-        results = []
-        for item in items:
-            if not isinstance(item, Mapping):
-                continue
-            results.append(
-                {
-                    "title": str(item.get("title", "")),
-                    "link": str(item.get("link", "")),
-                    "snippet": str(item.get("snippet", "")),
-                }
-            )
-        return results
-
-    def tool_definition(self) -> dict[str, Any]:
-        return {
-            "type": "function",
-            "function": {
-                "name": "google_search",
-                "description": "Look up current facts and sources on Google.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"query": {"type": "string"}},
-                    "required": ["query"],
-                    "additionalProperties": False,
-                },
-            },
-        }
-
-    def execute_tool_call(self, call: Mapping[str, Any]) -> dict[str, Any]:
-        function = call.get("function", {})
-        if not isinstance(function, Mapping) or function.get("name") != "google_search":
-            raise ClientError("validator requested an unknown tool")
-        raw_arguments = function.get("arguments", "{}")
-        if isinstance(raw_arguments, Mapping):
-            arguments = raw_arguments
-        else:
-            try:
-                arguments = json.loads(raw_arguments)
-            except (json.JSONDecodeError, TypeError) as exc:
-                raise ClientError("google_search tool arguments are not valid JSON") from exc
-        if not isinstance(arguments, Mapping) or not isinstance(arguments.get("query"), str):
-            raise ClientError("google_search tool requires a string query")
-        return {"results": self.search(arguments["query"], limit=self.config.results)}
-
-
-class ToolCallingChatClient:
-    """Run OpenAI-compatible tool calls until the validator returns text."""
-
-    def __init__(
-        self,
-        client: ChatClient,
-        tools: Sequence[Mapping[str, Any]],
-        tool_handler,
-        *,
-        max_rounds: int = 8,
-    ):
-        if not tools or max_rounds <= 0:
-            raise ValueError("tool calling requires tools and a positive round limit")
-        self.client = client
-        self.config = client.config
-        self.tools = list(tools)
-        self.tool_handler = tool_handler
-        self.max_rounds = max_rounds
-
-    def complete(
-        self,
-        messages: Sequence[Mapping[str, Any]],
-        *,
-        max_tokens: int | None = None,
-        temperature: float | None = None,
-    ) -> str:
-        conversation = list(messages)
-        for _ in range(self.max_rounds):
-            message = self.client.complete_message(
-                conversation,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                tools=self.tools,
-                tool_choice="auto",
-            )
-            calls = message.get("tool_calls") or []
-            if not calls:
-                content = message.get("content")
-                if not isinstance(content, str):
-                    raise ClientError("tool-calling response content is not a string")
-                return content
-            conversation.append(dict(message))
-            for call in calls:
-                if not isinstance(call, Mapping):
-                    raise ClientError("tool call must be an object")
-                result = self.tool_handler(call)
-                conversation.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": str(call.get("id", "")),
-                        "content": json.dumps(result, ensure_ascii=False),
-                    }
-                )
-        raise ClientError(f"validator exceeded {self.max_rounds} tool rounds")
 
 
 class RagChatClient:

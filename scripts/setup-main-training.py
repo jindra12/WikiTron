@@ -54,8 +54,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--questions", type=int, help="number of questions; default: 3000")
     parser.add_argument("--batch-size", type=int, help="validator generation batch size")
     parser.add_argument("--output-dir", help="generated dataset directory")
-    parser.add_argument("--google-api-key-env", help="Google API key environment variable")
-    parser.add_argument("--google-cx-env", help="Google Custom Search engine environment variable")
     parser.add_argument("--reset-db", action="store_true", help="drop and recreate result tables")
     for prefix in ("baseline", "candidate"):
         parser.add_argument(f"--{prefix}-url", help=f"{prefix} model base URL")
@@ -81,18 +79,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if (value := getattr(args, argument)) is not None
         }
-        search_values = {
-            name: value
-            for name, argument in (
-                ("api_key_env", "google_api_key_env"),
-                ("cx_env", "google_cx_env"),
-            )
-            if (value := getattr(args, argument)) is not None
-        }
         config = replace(
             settings.main_training,
             **overrides,
-            search=replace(settings.main_training.search, **search_values),
             baseline=_model_override(settings.main_training.baseline, args, "baseline"),
             candidate=_model_override(settings.main_training.candidate, args, "candidate"),
         )

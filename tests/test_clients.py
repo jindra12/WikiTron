@@ -1,12 +1,11 @@
 import io
 import json
-import os
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
-from wikitron.clients import ChatClient, ClientError, GoogleSearch, HttpRetriever, post_json
-from wikitron.config import ClientConfig, RetrieverConfig, SearchConfig
+from wikitron.clients import ChatClient, ClientError, HttpRetriever, post_json
+from wikitron.config import ClientConfig, RetrieverConfig
 
 
 class FakeResponse:
@@ -65,27 +64,6 @@ class ClientTests(unittest.TestCase):
             retriever.search("")
         with self.assertRaises(ValueError):
             retriever.search("query", limit=0)
-
-    def test_google_search_tool_and_credentials(self):
-        with patch.dict(os.environ, {"GOOGLE_API_KEY": "key", "GOOGLE_CX": "cx"}, clear=True), patch(
-            "wikitron.clients.get_json",
-            return_value={"items": [{"title": "Result", "link": "https://example.test", "snippet": "fact"}]},
-        ) as mocked:
-            search = GoogleSearch(SearchConfig())
-            results = search.search("fact", limit=1)
-            self.assertEqual(results[0]["title"], "Result")
-            self.assertIn("num=1", mocked.call_args.args[0])
-            tool_result = search.execute_tool_call(
-                {"function": {"name": "google_search", "arguments": '{"query": "fact"}'}}
-            )
-            self.assertEqual(tool_result["results"][0]["snippet"], "fact")
-            with self.assertRaises(ValueError):
-                search.search("fact", limit=0)
-        with patch.dict(os.environ, {}, clear=True), patch(
-            "wikitron.clients.read_env_file", return_value={}
-        ):
-            with self.assertRaises(ClientError):
-                GoogleSearch(SearchConfig()).validate_credentials()
 
 
 if __name__ == "__main__":

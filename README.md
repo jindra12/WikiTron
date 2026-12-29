@@ -15,7 +15,6 @@ The training application uses the Python standard library; validator setup uses 
 - **Vulkan trainer:** a Vulkan driver/runtime and Ubuntu packages `libvulkan-dev`, `spirv-headers`, `glslang-tools`, and `glslc`.
 - **Runtime services and data:** a GGUF model checkpoint, OpenAI-compatible chat endpoints for the trainee and verifier, a vector-RAG HTTP endpoint for training evaluation, and optionally an external verifier command. These are not needed for the unit tests.
 - **Validator model:** an OpenAI-compatible chat endpoint and API key. The installer tests the configured verifier with a real request; use `--skip-validator` for an offline installation.
-- **Google grading:** Google Custom Search JSON API credentials (`GOOGLE_API_KEY` and `GOOGLE_CX`) for validator tool calls and factual grading.
 - **Capability results:** Python's built-in SQLite database at `data/capabilities.sqlite3` by default. No MongoDB service is required because the GraphRAG workspace is file-based.
 
 ## Development setup
@@ -92,6 +91,8 @@ For non-interactive automation, pass the validator options directly (prefer `--v
 
 The same options are available to `scripts/validate-validator.py`; `--force` continues after a failed test, while `--update-validator` limits the installer to validator setup and testing.
 
+The validator is treated only as an OpenAI-compatible chat-completions endpoint. WikiTron sends ordinary chat requests and does not assume a particular tool schema or search provider. The validator deployment should provide web search and Wikipedia RAG capabilities for the workflows described here; those capabilities are documentation requirements, not code dependencies.
+
 ## Capability regression ratings
 
 The capability-suite idea is credited to [NullSpace-LoRA](https://github.com/hensmth/nullspace-lora), which uses 64 plain-text anchors to measure and limit LoRA drift and forgetting. WikiTron applies that regression idea to model capabilities.
@@ -122,9 +123,9 @@ The rating gate is `candidate mean >= baseline mean - 2 × baseline population s
 
 ## Main validator-driven training
 
-The `main-train` command runs the full baseline and AGENTS/Wikipedia-RAG experiment. It generates **3,000 questions by default** (configurable with `--questions` or `question_count`), using bounded validator batches. The validator has a real `google_search` tool and uses Google evidence when grading; the initial validator connection test still asks only for exactly `Hello` and does not require tools.
+The `main-train` command runs the full baseline and AGENTS/Wikipedia-RAG experiment. It generates **3,000 questions by default** (configurable with `--questions` or `question_count`), using bounded validator batches. WikiTron calls the validator with ordinary OpenAI-compatible chat requests; the initial validator connection test still asks only for exactly `Hello`.
 
-The root `AGENTS.md` policy requires the candidate to doubt everything it knows and to look up every fact in the Wikipedia vector RAG, including extremely basic facts. The candidate client performs an actual retrieval before each answer; merely mentioning RAG is not enough.
+The root `AGENTS.md` policy requires the candidate to doubt everything it knows and to look up every fact in the Wikipedia vector RAG, including extremely basic facts. The candidate run uses the configured Wikipedia retriever and sends the policy as a system message. The validator performs its own research through its configured tools; WikiTron does not hardcode a validator search provider.
 
 Set up the persistent configuration and result tables with:
 
@@ -134,7 +135,7 @@ Set up the persistent configuration and result tables with:
 ./scripts/setup-main-training.py --reset-db
 ```
 
-Google Custom Search requires `GOOGLE_API_KEY` and `GOOGLE_CX` in the environment or the ignored `.env` file. The search endpoint, credential variable names, result count, and timeout are configurable under `[main_training.search]`. A GGUF checkpoint and the configured trainer are required unless `--skip-training` is used.
+No Google API key or search-provider configuration is required. A GGUF checkpoint and the configured trainer are required unless `--skip-training` is used.
 
 Run the experiment with:
 
@@ -144,7 +145,7 @@ pyenv exec python -m wikitron --config config.toml main-train
 pyenv exec python -m wikitron --config config.toml main-train --questions 4 --skip-training
 ```
 
-The workflow stores progress incrementally in `data/capabilities.sqlite3` (or the configured database), writes generated data under `data/main-training/`, and records baseline/candidate answers, Google evidence, ratings, and RAG evidence. It performs these gates:
+The workflow stores progress incrementally in `data/capabilities.sqlite3` (or the configured database), writes generated data under `data/main-training/`, and records baseline/candidate answers, validator sources, ratings, and Wikipedia retrieval evidence. It performs these gates:
 
 1. **Improvement:** the AGENTS/RAG mean must be at least `baseline mean + 2.5 × baseline population standard deviation` (configurable with `improvement_std_dev`). If this fails, the run stops before the regression suite.
 2. **64-script non-regression:** the existing capability workflow compares the original and AGENTS/RAG models on the same 64 prompts. The candidate mean must be at least `baseline mean - 2 × baseline population standard deviation` (configurable with `regression_std_dev`). Both gates must pass for a successful command exit.
