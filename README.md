@@ -4,13 +4,16 @@ A harness, LoRA, or similar addition to Nemotron that would let it look up facts
 
 ## External dependencies
 
-WikiTron has no third-party Python runtime dependencies. It requires the following external tools, services, and data:
+The training application uses only the Python standard library. Wikipedia RAG additionally uses the pinned Microsoft GraphRAG submodule and its Python dependencies. WikiTron requires the following external tools, services, and data:
 
 - **Python build environment:** [pyenv](https://github.com/pyenv/pyenv), [pyenv-virtualenv](https://github.com/pyenv/pyenv-virtualenv), Python 3.12.12, and the Ubuntu development packages listed below.
-- **Python packaging:** `setuptools>=68` when installing the package with pip; the application itself has no third-party runtime dependencies.
+- **Python packaging:** `setuptools>=68` when installing the package with pip; the training application itself has no third-party runtime dependencies.
+- **Microsoft GraphRAG:** the pinned `vendor/graphrag` submodule (v3.3.0), installed into the repository pyenv by `install.sh`. GraphRAG requires Python 3.11–3.13 and installs its own dependencies.
+- **Wikipedia data:** the [Wikimedia English Wikipedia dumps](https://dumps.wikimedia.org/enwiki/latest/). Downloads are stored in the ignored `rag/` directory.
+- **GraphRAG models:** an OpenAI-compatible chat and embedding endpoint, or the corresponding hosted API credentials. Set `GRAPHRAG_API_KEY` in the generated workspace `.env` or in the environment.
 - **Trainer build:** Git, CMake, a C/C++ compiler, and the pinned `vendor/llama-tq` submodule.
 - **Vulkan trainer:** a Vulkan driver/runtime and Ubuntu packages `libvulkan-dev`, `spirv-headers`, `glslang-tools`, and `glslc`.
-- **Runtime services and data:** a GGUF model checkpoint, OpenAI-compatible chat endpoints for the trainee and verifier, a vector-RAG HTTP endpoint, and optionally an external verifier command. These are not needed for the unit tests.
+- **Runtime services and data:** a GGUF model checkpoint, OpenAI-compatible chat endpoints for the trainee and verifier, a vector-RAG HTTP endpoint for training evaluation, and optionally an external verifier command. These are not needed for the unit tests.
 
 ## Development setup
 
@@ -62,6 +65,36 @@ pyenv exec python -m wikitron --config config.toml evaluate --input data/final_v
 Use `run` to perform all three steps in one invocation. Tests use fake clients and commands; they do not require model inference or a running RAG service. Generated datasets, adapters, evaluation results, local configuration, and downloaded environments are ignored by Git.
 
 Inspired by Microsoft's smarter RAG product and similar approaches to token embeddings, WikiTron would combine Nemotron with a local copy of Wikipedia and package the result as a single model—one that looks things up obsessively and might beat Claude.
+
+## Wikipedia GraphRAG
+
+`init-rag` downloads Wikimedia article shards, converts them to GraphRAG JSONL, and runs Microsoft GraphRAG. The pinned dependency is `vendor/graphrag` at v3.3.0; no hand-written local RAG implementation is used.
+
+The size presets select bounded sets of Wikimedia multistream shards. Exact article counts and compressed sizes vary as Wikimedia publishes new dumps:
+
+| Size | Selected data |
+| --- | --- |
+| `small` | First article shard (about 302 MB compressed in the current dump) |
+| `medium` | First two article shards |
+| `large` | First five article shards |
+
+Every workspace is stored under the gitignored `rag/<size>/` directory. It contains the downloaded dumps, `input/wikipedia.jsonl`, GraphRAG settings, cache, and index output. Existing downloads and matching conversion/index manifests are reused; `--force` reconverts and reindexes. Use `--skip-download` for an offline rerun and `--skip-index` to prepare only the input bundle.
+
+Run the installer with a selected bundle size:
+
+```bash
+./install.sh --rag-size small --rag-articles 1000
+./install.sh --rag-size medium
+./install.sh --rag-size large --skip-index
+```
+
+Or run the command directly from the repository root:
+
+```bash
+pyenv exec python -m wikitron init-rag --size small --articles 1000
+```
+
+GraphRAG indexing needs an API key in `rag/<size>/.env` or the environment. For a local OpenAI-compatible endpoint, set `api_base` in `config.toml` or pass `--api-base`. A custom dump can be supplied with `--dump-url`; `articles = 0` in `[rag]` means all articles in the selected shards.
 
 ## GraphRAG Zero
 

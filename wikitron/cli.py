@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Sequence
 
 from .clients import ChatClient, ClientError, HttpRetriever
-from .config import Settings, load_config
+from .config import RAG_BUNDLE_SIZES, Settings, load_config
 from .data import read_jsonl, write_jsonl
 from .pipeline import evaluate_dataset, generate_datasets
+from .rag import RagError, initialize_rag
 from .resources import CommandError
 from .training import train
 from .verifiers import ChatVerifier, CommandVerifier
@@ -38,6 +39,19 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--output-dir", default="data")
     run.add_argument("--evaluation-output", default="artifacts/evaluation.json")
     run.add_argument("--no-retriever", action="store_true")
+
+    init_rag = commands.add_parser("init-rag", help="download Wikipedia and initialize GraphRAG")
+    init_rag.add_argument("--size", choices=RAG_BUNDLE_SIZES)
+    init_rag.add_argument("--root")
+    init_rag.add_argument("--articles", type=int, help="maximum articles; 0 means all selected articles")
+    init_rag.add_argument("--dump-url", help="custom Wikimedia XML.bz2 URL instead of shard presets")
+    init_rag.add_argument("--model")
+    init_rag.add_argument("--embedding-model")
+    init_rag.add_argument("--method", choices=("standard", "fast"))
+    init_rag.add_argument("--api-base", help="OpenAI-compatible API base URL")
+    init_rag.add_argument("--force", action="store_true", help="reconvert and reindex even when current")
+    init_rag.add_argument("--skip-download", action="store_true")
+    init_rag.add_argument("--skip-index", action="store_true", help="prepare the bundle without running GraphRAG")
     return parser
 
 
@@ -64,6 +78,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = load_config(args.config) if args.config else Settings()
         settings.validate()
+        if args.command == "init-rag":
+            overrides = {
+                name: value
+                for name in (
+                    "size",
+                    "root",
+                    "articles",
+                    "dump_url",
+                    "model",
+                    "embedding_model",
+                    "method",
+                    "api_base",
+                )
+                if (value := getattr(args, name)) is not None
+            }
+            result = initialize_rag(
+                replace(settings.rag, **overrides),
+                force=args.force,
+                skip_download=args.skip_download,
+                skip_index=args.skip_index,
+            )
+            print(f"Wikipedia RAG workspace: {result['workspace']}")
+            print(f"articles: {result['articles']}")
+            if result["downloaded"]:
+                print(f"downloaded {result['downloaded']} dump file(s)")
+            if result["indexed"]:
+                print("GraphRAG index built")
+            return 0
         if args.command == "generate":
             datasets = generate_datasets(ChatClient(settings.trainee), settings.datasets)
             output_dir = Path(args.output_dir)
@@ -100,7 +142,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"wrote {len(results)} evaluations to {args.evaluation_output}")
             return 0
         parser.error(f"unknown command: {args.command}")
-    except (ClientError, CommandError, OSError, ValueError) as exc:
+    except (ClientError, CommandError, OSError, ValueError, RagError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 1

@@ -44,6 +44,15 @@ class CliTests(unittest.TestCase):
         with patch("wikitron.cli.generate_datasets", side_effect=ValueError("bad")):
             self.assertEqual(main(["generate"]), 1)
 
+    def test_init_rag_command(self):
+        result = {"workspace": Path("rag/medium"), "articles": 2, "downloaded": 0, "converted": True, "indexed": False}
+        with patch("wikitron.cli.initialize_rag", return_value=result) as initialize:
+            self.assertEqual(main(["init-rag", "--size", "medium", "--articles", "2", "--skip-index"]), 0)
+        config = initialize.call_args.args[0]
+        self.assertEqual(config.size, "medium")
+        self.assertEqual(config.articles, 2)
+        self.assertTrue(initialize.call_args.kwargs["skip_index"])
+
 
 if __name__ == "__main__":
     unittest.main()

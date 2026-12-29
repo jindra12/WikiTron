@@ -29,6 +29,19 @@ timeout_seconds = 60
 url = "http://127.0.0.1:8002/search"
 timeout_seconds = 30
 
+[rag]
+# small/medium/large select 1/2/5 Wikimedia article shards.
+# articles = 0 processes every article in the selected shards.
+size = "small"
+root = "rag"
+articles = 0
+dump_url = ""
+model = "gpt-4.1"
+embedding_model = "text-embedding-3-large"
+method = "standard"
+api_base = ""
+timeout_seconds = 86400
+
 [training]
 model_path = "models/model.gguf"
 trainer_path = "vendor/llama-tq/build/bin/llama-finetune"

@@ -5,6 +5,7 @@
 # Python caches and test artifacts
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
 .coverage
 
@@ -12,6 +13,9 @@ __pycache__/
 data/
 artifacts/
 *.gguf
+
+# Downloaded Wikipedia bundles and Microsoft GraphRAG workspaces
+rag/
 
 # Local configuration
 .env

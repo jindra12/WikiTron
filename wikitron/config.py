@@ -10,6 +10,8 @@ from typing import Any, Mapping
 
 from .resources import ResourceLimits
 
+RAG_BUNDLE_SIZES = ("small", "medium", "large")
+
 
 def _from_dict(cls: type, values: Mapping[str, Any]):
     if not isinstance(values, Mapping):
@@ -142,12 +144,42 @@ class TrainingConfig:
 
 
 @dataclass(frozen=True)
+class RagConfig:
+    size: str = "small"
+    root: str = "rag"
+    articles: int = 0
+    dump_url: str = ""
+    model: str = "gpt-4.1"
+    embedding_model: str = "text-embedding-3-large"
+    method: str = "standard"
+    api_base: str = ""
+    timeout_seconds: float = 86400.0
+
+    def validate(self) -> None:
+        if self.size not in RAG_BUNDLE_SIZES:
+            raise ValueError(f"rag size must be one of {RAG_BUNDLE_SIZES}")
+        if not self.root or not self.model or not self.embedding_model:
+            raise ValueError("rag root, model, and embedding_model are required")
+        if self.articles < 0:
+            raise ValueError("rag articles cannot be negative")
+        if self.method not in {"standard", "fast"}:
+            raise ValueError("rag method must be standard or fast")
+        if self.timeout_seconds <= 0:
+            raise ValueError("rag timeout_seconds must be positive")
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "RagConfig":
+        return _from_dict(cls, values)
+
+
+@dataclass(frozen=True)
 class Settings:
     datasets: DatasetConfig = field(default_factory=DatasetConfig)
     trainee: ClientConfig = field(default_factory=ClientConfig)
     verifier: ClientConfig = field(default_factory=ClientConfig)
     retriever: RetrieverConfig = field(default_factory=RetrieverConfig)
     training: TrainingConfig = field(default_factory=TrainingConfig)
+    rag: RagConfig = field(default_factory=RagConfig)
     verifier_command: str = ""
 
     def validate(self) -> None:
@@ -158,6 +190,7 @@ class Settings:
         self.verifier.validate()
         self.retriever.validate()
         self.training.validate()
+        self.rag.validate()
 
     @classmethod
     def from_dict(cls, values: Mapping[str, Any]) -> "Settings":
@@ -173,6 +206,7 @@ class Settings:
             verifier=ClientConfig.from_dict(values.get("verifier", {})),
             retriever=RetrieverConfig.from_dict(values.get("retriever", {})),
             training=TrainingConfig.from_dict(values.get("training", {})),
+            rag=RagConfig.from_dict(values.get("rag", {})),
             verifier_command=values.get("verifier_command", ""),
         )
         settings.validate()
