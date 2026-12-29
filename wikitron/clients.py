@@ -5,12 +5,19 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .config import ClientConfig, RetrieverConfig
 from .env import read_env_file
+
+
+class _DefaultMaxTokens:
+    pass
+
+
+_DEFAULT_MAX_TOKENS = _DefaultMaxTokens()
 
 
 VALIDATOR_SYSTEM_PROMPT = (
@@ -83,15 +90,18 @@ class ChatClient:
         self,
         messages: Sequence[Mapping[str, Any]],
         *,
-        max_tokens: int | None = None,
+        max_tokens: int | None | _DefaultMaxTokens = _DEFAULT_MAX_TOKENS,
         temperature: float | None = None,
     ) -> str:
+        if max_tokens is _DEFAULT_MAX_TOKENS:
+            max_tokens = self.config.max_tokens
         payload = {
             "model": self.config.model,
             "messages": list(messages),
-            "max_tokens": max_tokens or self.config.max_tokens,
             "temperature": self.config.temperature if temperature is None else temperature,
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         api_key = ""
         if self.config.api_key_env:
             api_key = os.environ.get(self.config.api_key_env, "")
@@ -113,6 +123,44 @@ class ChatClient:
         if not isinstance(content, str):
             raise ClientError("chat response content is not a string")
         return content
+
+
+def complete_batch(
+    client: ChatClient,
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    expected_count: int,
+    parse_batch: Callable[[str, int], list[dict[str, str]]],
+    max_attempts: int = 5,
+) -> list[dict[str, str]]:
+    """Request an unbounded batch and retry until it has the exact item count."""
+
+    if expected_count <= 0 or max_attempts <= 0:
+        raise ValueError("batch count and retry attempts must be positive")
+    last_error: ValueError | None = None
+    for attempt in range(max_attempts):
+        response = client.complete(messages, max_tokens=None)
+        try:
+            return parse_batch(response, expected_count)
+        except ValueError as exc:
+            last_error = exc
+            if attempt + 1 < max_attempts:
+                messages = [
+                    *messages,
+                    {"role": "assistant", "content": response},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Your previous response was invalid: {exc} Return only a new JSON "
+                            f"object with an 'examples' list containing exactly {expected_count} "
+                            "valid examples. Do not return more or fewer examples."
+                        ),
+                    },
+                ]
+    raise ValueError(
+        f"validator did not return exactly {expected_count} examples after "
+        f"{max_attempts} attempts: {last_error}"
+    ) from last_error
 
 
 class HttpRetriever:
@@ -158,7 +206,7 @@ class RagChatClient:
         self,
         messages: Sequence[Mapping[str, Any]],
         *,
-        max_tokens: int | None = None,
+        max_tokens: int | None | _DefaultMaxTokens = _DEFAULT_MAX_TOKENS,
         temperature: float | None = None,
     ) -> str:
         conversation = list(messages)

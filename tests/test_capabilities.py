@@ -96,7 +96,7 @@ class CapabilityTests(unittest.TestCase):
         examples = generate_examples(client, config)
         self.assertEqual(len(examples), 3)
         self.assertEqual(len(client.calls), 2)
-        self.assertEqual(client.calls[0][1]["max_tokens"], 8192)
+        self.assertIsNone(client.calls[0][1]["max_tokens"])
         self.assertIn("p1", client.calls[1][0][-1]["content"])
         self.assertEqual(client.calls[1][0][0]["role"], "system")
         self.assertIn("internet", client.calls[1][0][0]["content"])
@@ -113,6 +113,26 @@ class CapabilityTests(unittest.TestCase):
                 duplicate,
                 CapabilityConfig(count=2, batch_size=1, capabilities="coding"),
             )
+
+    def test_generation_retries_until_exact_batch_size(self):
+        too_many = [
+            {"prompt": f"p{index}", "answer": f"a{index}", "ability": "coding"}
+            for index in range(3)
+        ]
+        client = GenerationClient(
+            [
+                json.dumps({"examples": too_many}),
+                json.dumps({"examples": too_many[:2]}),
+            ]
+        )
+        examples = generate_examples(
+            client,
+            CapabilityConfig(count=2, batch_size=2, capabilities="coding"),
+        )
+        self.assertEqual(len(examples), 2)
+        self.assertEqual(len(client.calls), 2)
+        self.assertIsNone(client.calls[0][1]["max_tokens"])
+        self.assertIn("exactly 2", client.calls[1][0][-1]["content"])
 
     def test_workflow_persists_run_and_results(self):
         examples = [

@@ -25,6 +25,8 @@ The main `main-train` workflow treats the validator only as an OpenAI-compatible
 
 The workflow is: the validator generates questions; the original trainee answers; the validator grades the baseline; the original trainee answers with AGENTS and Wikipedia RAG; the validator grades those answers; and, only if the AGENTS/RAG mean improves by at least 2.5 baseline population standard deviations, WikiTron trains LoRA on revision examples containing the baseline answer and the AGENTS/RAG answer. The 64-script regression runs after the optional training step.
 
+Validator generation and grading requests omit `max_tokens`. Both the main question batches and the 64-prompt capability batches are retried with a correction message until they contain exactly the requested number of valid examples, up to five attempts per batch.
+
 The main experiment has two gates: the AGENTS/RAG run must improve by at least 2.5 baseline population standard deviations, and the 64-script capability run cannot be more than 2 baseline population standard deviations worse. Both use the same prompts for baseline and candidate answers.
 
 ## AGENTS and RAG grading

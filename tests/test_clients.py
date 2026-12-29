@@ -52,6 +52,15 @@ class ClientTests(unittest.TestCase):
             with self.subTest(bad_response=bad_response), patch("wikitron.clients.post_json", return_value=bad_response), self.assertRaises(ClientError):
                 client.complete([])
 
+    def test_chat_client_can_omit_max_tokens(self):
+        client = ChatClient(ClientConfig(max_tokens=512, api_key_env=""))
+        response = {"choices": [{"message": {"content": "answer"}}]}
+        with patch("wikitron.clients.post_json", return_value=response) as mocked:
+            client.complete([], max_tokens=None)
+            self.assertNotIn("max_tokens", mocked.call_args.args[1])
+            client.complete([])
+            self.assertEqual(mocked.call_args.args[1]["max_tokens"], 512)
+
     def test_http_retriever(self):
         retriever = HttpRetriever(RetrieverConfig())
         with patch("wikitron.clients.post_json", return_value={"results": [{"text": "evidence"}]}):

@@ -9,13 +9,9 @@ import statistics
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from .clients import ChatClient, validator_messages
+from .clients import ChatClient, complete_batch, validator_messages
 from .config import CapabilityConfig
 from .pipeline import extract_json_object
-
-GENERATION_MAX_TOKENS = 8192
-VALIDATION_MAX_TOKENS = 512
-
 
 def build_generation_prompt(
     capabilities: str,
@@ -72,7 +68,8 @@ def generate_examples(client: ChatClient, config: CapabilityConfig) -> list[dict
     for offset in range(0, config.count, config.batch_size):
         count = min(config.batch_size, config.count - offset)
         previous = [example["prompt"] for example in examples]
-        response = client.complete(
+        batch = complete_batch(
+            client,
             validator_messages(
                 build_generation_prompt(
                     config.capabilities,
@@ -81,9 +78,9 @@ def generate_examples(client: ChatClient, config: CapabilityConfig) -> list[dict
                     previous_prompts=previous,
                 )
             ),
-            max_tokens=GENERATION_MAX_TOKENS,
+            expected_count=count,
+            parse_batch=parse_generated_examples,
         )
-        batch = parse_generated_examples(response, count)
         for example in batch:
             if example["prompt"] in seen:
                 raise ValueError(f"validator generated duplicate prompt: {example['prompt']!r}")
@@ -152,7 +149,7 @@ def rate_answers(
 
     response = client.complete(
         validator_messages(build_rating_prompt(example, baseline_answer, candidate_answer)),
-        max_tokens=VALIDATION_MAX_TOKENS,
+        max_tokens=None,
         temperature=0.0,
     )
     return parse_rating_verdict(response)

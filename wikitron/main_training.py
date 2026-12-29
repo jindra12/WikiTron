@@ -17,15 +17,11 @@ from .capabilities import (
     resolve_database_path,
     run_capability_workflow,
 )
-from .clients import ChatClient, HttpRetriever, RagChatClient, validator_messages
+from .clients import ChatClient, HttpRetriever, RagChatClient, complete_batch, validator_messages
 from .config import MainTrainingConfig, TrainingConfig
 from .data import chat_example, write_jsonl
 from .pipeline import extract_json_object
 from .training import train
-
-GENERATION_MAX_TOKENS = 16384
-GRADING_MAX_TOKENS = 512
-
 
 def build_question_generation_prompt(
     count: int,
@@ -132,7 +128,7 @@ def grade_answer(
 
     response = validator_client.complete(
         validator_messages(build_grading_prompt(example, answer, run=run)),
-        max_tokens=GRADING_MAX_TOKENS,
+        max_tokens=None,
         temperature=0.0,
     )
     return parse_grade_verdict(response)
@@ -504,7 +500,8 @@ def run_main_training(
             # Steps 1–3: generate questions, answer with the original trainee, and grade.
             for offset in range(0, config.question_count, config.batch_size):
                 count = min(config.batch_size, config.question_count - offset)
-                response = validator_client.complete(
+                batch = complete_batch(
+                    validator_client,
                     validator_messages(
                         build_question_generation_prompt(
                             count,
@@ -514,9 +511,9 @@ def run_main_training(
                             model_name=_model_name(baseline_client),
                         )
                     ),
-                    max_tokens=GENERATION_MAX_TOKENS,
+                    expected_count=count,
+                    parse_batch=parse_question_batch,
                 )
-                batch = parse_question_batch(response, count)
                 for item in batch:
                     if item["prompt"] in seen:
                         raise ValueError(f"validator generated duplicate prompt: {item['prompt']!r}")
