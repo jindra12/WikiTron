@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .config import ClientConfig, RetrieverConfig
+from .env import read_env_file
 
 
 class ClientError(RuntimeError):
     """An HTTP response was unavailable or had an unexpected shape."""
+
+
+def _chat_completions_url(url: str) -> str:
+    normalized = url.rstrip("/")
+    if normalized.endswith("/chat/completions"):
+        return normalized
+    return f"{normalized}/chat/completions"
 
 
 def post_json(
@@ -66,9 +75,16 @@ class ChatClient:
             "max_tokens": max_tokens or self.config.max_tokens,
             "temperature": self.config.temperature if temperature is None else temperature,
         }
-        api_key = os.environ.get(self.config.api_key_env, "") if self.config.api_key_env else ""
+        api_key = ""
+        if self.config.api_key_env:
+            api_key = os.environ.get(self.config.api_key_env, "")
+            if not api_key:
+                env_path = Path(__file__).resolve().parent.parent / ".env"
+                api_key = read_env_file(env_path).get(self.config.api_key_env, "")
+        if self.config.reasoning_effort:
+            payload["reasoning_effort"] = self.config.reasoning_effort
         response = post_json(
-            self.config.url,
+            _chat_completions_url(self.config.url),
             payload,
             api_key=api_key,
             timeout_seconds=self.config.timeout_seconds,

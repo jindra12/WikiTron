@@ -1,5 +1,6 @@
 # Copy this file to config.toml and adjust endpoints, model IDs, and paths.
 # verifier_command is optional; when set, it replaces the verifier chat model.
+# The validator installer stores its API key in the ignored .env file.
 verifier_command = ""
 
 [datasets]
@@ -13,6 +14,7 @@ adaptive = true
 url = "http://127.0.0.1:8000/v1"
 model = "cascade"
 api_key_env = "WIKITRON_API_KEY"
+reasoning_effort = ""
 max_tokens = 512
 temperature = 0.2
 timeout_seconds = 60
@@ -20,9 +22,10 @@ timeout_seconds = 60
 [verifier]
 url = "http://127.0.0.1:8001/v1"
 model = "evaluator"
-api_key_env = "WIKITRON_API_KEY"
+api_key_env = "WIKITRON_VALIDATOR_API_KEY"
 max_tokens = 512
 temperature = 0
+reasoning_effort = ""
 timeout_seconds = 60
 
 [retriever]

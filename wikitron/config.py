@@ -28,6 +28,7 @@ class ClientConfig:
     url: str = "http://127.0.0.1:8000/v1"
     model: str = "cascade"
     api_key_env: str = "WIKITRON_API_KEY"
+    reasoning_effort: str = ""
     max_tokens: int = 512
     temperature: float = 0.2
     timeout_seconds: float = 60.0
@@ -35,6 +36,8 @@ class ClientConfig:
     def validate(self) -> None:
         if not self.url or not self.model:
             raise ValueError("client url and model are required")
+        if not isinstance(self.reasoning_effort, str):
+            raise ValueError("reasoning_effort must be a string")
         if self.max_tokens <= 0 or self.timeout_seconds <= 0:
             raise ValueError("client limits must be positive")
         if not 0 <= self.temperature <= 2:

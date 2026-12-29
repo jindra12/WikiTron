@@ -10,6 +10,15 @@ RAG_ARTICLES=""
 SKIP_RAG=0
 SKIP_INDEX=0
 SKIP_DOWNLOAD=0
+FORCE=0
+SKIP_VALIDATOR=0
+UPDATE_VALIDATOR=0
+VALIDATOR_URL=""
+VALIDATOR_API_KEY=""
+VALIDATOR_API_KEY_FILE=""
+VALIDATOR_MODEL=""
+VALIDATOR_REASONING=""
+VALIDATOR_REASONING_SET=0
 
 usage() {
   cat <<'EOF'
@@ -21,6 +30,14 @@ Options:
   --skip-rag                     Install Python/GraphRAG without initializing RAG
   --skip-index                   Download and convert Wikipedia without indexing
   --skip-download                Reuse files already in the RAG workspace
+  --force                        Continue after a validator connection failure
+  --skip-validator               Skip validator setup and the Hello test
+  --update-validator             Only update and test the validator connection
+  --validator-url URL            Non-interactive validator chat URL
+  --validator-api-key KEY        Non-interactive validator API key
+  --validator-api-key-file FILE  Read the validator API key from a file
+  --validator-model ID           Non-interactive validator model ID
+  --validator-reasoning EFFORT   Non-interactive reasoning_effort value
   -h, --help                     Show this help
 
 GraphRAG indexing requires GRAPHRAG_API_KEY (or an api_base configured in rag/<size>/settings.yaml).
@@ -39,6 +56,35 @@ while [[ $# -gt 0 ]]; do
       RAG_ARTICLES="$2"
       shift 2
       ;;
+    --validator-url)
+      [[ $# -ge 2 ]] || { echo "--validator-url requires a value" >&2; exit 2; }
+      VALIDATOR_URL="$2"
+      shift 2
+      ;;
+    --validator-api-key)
+      [[ $# -ge 2 ]] || { echo "--validator-api-key requires a value" >&2; exit 2; }
+      VALIDATOR_API_KEY="$2"
+      shift 2
+      ;;
+    --validator-api-key-file)
+      [[ $# -ge 2 ]] || { echo "--validator-api-key-file requires a value" >&2; exit 2; }
+      VALIDATOR_API_KEY_FILE="$2"
+      shift 2
+      ;;
+    --validator-model)
+      [[ $# -ge 2 ]] || { echo "--validator-model requires a value" >&2; exit 2; }
+      VALIDATOR_MODEL="$2"
+      shift 2
+      ;;
+    --validator-reasoning)
+      [[ $# -ge 2 ]] || { echo "--validator-reasoning requires a value" >&2; exit 2; }
+      VALIDATOR_REASONING="$2"
+      VALIDATOR_REASONING_SET=1
+      shift 2
+      ;;
+    --force) FORCE=1; shift ;;
+    --skip-validator) SKIP_VALIDATOR=1; shift ;;
+    --update-validator) UPDATE_VALIDATOR=1; shift ;;
     --skip-rag) SKIP_RAG=1; shift ;;
     --skip-index) SKIP_INDEX=1; shift ;;
     --skip-download) SKIP_DOWNLOAD=1; shift ;;
@@ -69,6 +115,44 @@ fi
 pyenv local wikitron
 pyenv exec python -m pip install -e vendor/graphrag/packages/graphrag
 pyenv exec python -m pip install -e .
+
+validator_args=()
+[[ -z "$VALIDATOR_URL" ]] || validator_args+=(--url "$VALIDATOR_URL")
+[[ -z "$VALIDATOR_API_KEY" ]] || validator_args+=(--api-key "$VALIDATOR_API_KEY")
+[[ -z "$VALIDATOR_API_KEY_FILE" ]] || validator_args+=(--api-key-file "$VALIDATOR_API_KEY_FILE")
+[[ -z "$VALIDATOR_MODEL" ]] || validator_args+=(--model "$VALIDATOR_MODEL")
+if [[ "$VALIDATOR_REASONING_SET" -eq 1 ]]; then
+  validator_args+=(--reasoning-effort "$VALIDATOR_REASONING")
+fi
+if [[ ${#validator_args[@]} -gt 0 ]]; then
+  validator_args+=(--non-interactive)
+fi
+
+run_validator() {
+  if [[ "$SKIP_VALIDATOR" -eq 1 ]]; then
+    return 0
+  fi
+  if pyenv exec python scripts/validate-validator.py "${validator_args[@]}"; then
+    return 0
+  fi
+  if [[ "$FORCE" -eq 1 ]]; then
+    echo "Validator connection failed; continuing because --force was used." >&2
+    return 0
+  fi
+  echo "Validator connection failed; installation stopped." >&2
+  return 1
+}
+
+if [[ "$UPDATE_VALIDATOR" -eq 1 ]]; then
+  if ! run_validator; then
+    exit 1
+  fi
+  exit 0
+fi
+
+if ! run_validator; then
+  exit 1
+fi
 
 if [[ "$SKIP_RAG" -eq 0 ]]; then
   args=(init-rag --size "$RAG_SIZE")
