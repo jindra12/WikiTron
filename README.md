@@ -15,6 +15,7 @@ The training application uses the Python standard library; validator setup uses 
 - **Vulkan trainer:** a Vulkan driver/runtime and Ubuntu packages `libvulkan-dev`, `spirv-headers`, `glslang-tools`, and `glslc`.
 - **Runtime services and data:** a GGUF model checkpoint, OpenAI-compatible chat endpoints for the trainee and verifier, a vector-RAG HTTP endpoint for training evaluation, and optionally an external verifier command. These are not needed for the unit tests.
 - **Validator model:** an OpenAI-compatible chat endpoint and API key. The installer tests the configured verifier with a real request; use `--skip-validator` for an offline installation.
+- **Capability results:** Python's built-in SQLite database at `data/capabilities.sqlite3` by default. No MongoDB service is required because the GraphRAG workspace is file-based.
 
 ## Development setup
 
@@ -89,6 +90,34 @@ For non-interactive automation, pass the validator options directly (prefer `--v
 ```
 
 The same options are available to `scripts/validate-validator.py`; `--force` continues after a failed test, while `--update-validator` limits the installer to validator setup and testing.
+
+## Capability regression ratings
+
+The capability-suite idea is credited to [NullSpace-LoRA](https://github.com/hensmth/nullspace-lora), which uses 64 plain-text anchors to measure and limit LoRA drift and forgetting. WikiTron applies that regression idea to model capabilities.
+
+The `capabilities` command asks the validator to generate a suite of prompts, reference answers, and abilities (64 by default, in bounded batches). It then asks the original and trained models to answer the same prompts and asks the validator to rate both answers from 0 to 100. Results are stored in the repo-local, gitignored SQLite database `data/capabilities.sqlite3`, with run statistics in `capability_runs` and per-prompt ratings in `capability_results`.
+
+Set up the persistent TOML configuration and database with the idempotent setup script. It creates `config.toml` from the example when necessary, preserves existing settings, and initializes the database without deleting prior runs:
+
+```bash
+./scripts/setup-capabilities.py
+# Reset only the capability tables when a fresh benchmark is wanted:
+./scripts/setup-capabilities.py --reset-db
+```
+
+The script also accepts `--count`, `--capabilities`, `--batch-size`, `--database`, and baseline/candidate URL, model, and API-key-environment options.
+
+Run the rating workflow with:
+
+```bash
+pyenv exec python -m wikitron capabilities \
+  --capabilities "agentic coding, cybersecurity, mathematics and STEM" \
+  --count 64
+```
+
+By default, both model clients use `[trainee]`. To compare distinct endpoints, add `[capabilities.baseline]` and `[capabilities.candidate]` client tables as shown in `config.example.toml`. Use `--database` and `--batch-size` to override the storage path and generation batch size.
+
+The rating gate is `candidate mean >= baseline mean - 2 × baseline population standard deviation`. For example, an original-model mean of 65 with a standard deviation of 2 gives a minimum trained-model mean of 61. The command exits nonzero when this gate fails. Each run also records the individual answers, ratings, reasons, model IDs, and threshold.
 
 ## Wikipedia GraphRAG
 

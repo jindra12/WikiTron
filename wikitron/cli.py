@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Sequence
 
+from .capabilities import run_capability_workflow
 from .clients import ChatClient, ClientError, HttpRetriever
 from .config import RAG_BUNDLE_SIZES, Settings, load_config
 from .data import read_jsonl, write_jsonl
@@ -52,6 +54,14 @@ def build_parser() -> argparse.ArgumentParser:
     init_rag.add_argument("--force", action="store_true", help="reconvert and reindex even when current")
     init_rag.add_argument("--skip-download", action="store_true")
     init_rag.add_argument("--skip-index", action="store_true", help="prepare the bundle without running GraphRAG")
+
+    capability_parser = commands.add_parser(
+        "capabilities", help="generate and validate a capability regression suite"
+    )
+    capability_parser.add_argument("--capabilities", help="capabilities the tested model should have")
+    capability_parser.add_argument("--count", type=int, help="number of prompts; default: 64")
+    capability_parser.add_argument("--batch-size", type=int, help="validator generation batch size")
+    capability_parser.add_argument("--database", help="SQLite results path")
     return parser
 
 
@@ -78,6 +88,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = load_config(args.config) if args.config else Settings()
         settings.validate()
+        if args.command == "capabilities":
+            overrides = {
+                name: value
+                for name in ("capabilities", "count", "batch_size", "database")
+                if (value := getattr(args, name)) is not None
+            }
+            capability_config = replace(settings.capabilities, **overrides)
+            result = run_capability_workflow(
+                ChatClient(capability_config.baseline or settings.trainee),
+                ChatClient(capability_config.candidate or settings.trainee),
+                ChatClient(settings.verifier),
+                capability_config,
+            )
+            print(
+                f"capability run {result['run_id']}: "
+                f"baseline {result['baseline']['mean']:.2f} ± {result['baseline']['std_dev']:.2f}, "
+                f"candidate {result['candidate']['mean']:.2f} ± {result['candidate']['std_dev']:.2f}; "
+                f"minimum {result['threshold']:.2f}"
+            )
+            print(f"rating gate {'passed' if result['passed'] else 'failed'}")
+            print(f"stored results in {result['database']}")
+            return 0 if result["passed"] else 1
         if args.command == "init-rag":
             overrides = {
                 name: value
@@ -142,7 +174,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"wrote {len(results)} evaluations to {args.evaluation_output}")
             return 0
         parser.error(f"unknown command: {args.command}")
-    except (ClientError, CommandError, OSError, ValueError, RagError) as exc:
+    except (ClientError, CommandError, OSError, ValueError, RagError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 1

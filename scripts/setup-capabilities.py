@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Idempotently configure capability ratings and initialize their SQLite database."""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import sqlite3
+import sys
+from dataclasses import replace
+from pathlib import Path
+from typing import Sequence
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from wikitron.capabilities import CapabilityStore, resolve_database_path, update_capability_config
+from wikitron.config import ClientConfig, load_config
+
+
+def _repo_path(value: str | Path) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else ROOT / path
+
+
+def _model_override(existing: ClientConfig | None, args: argparse.Namespace, prefix: str) -> ClientConfig | None:
+    values = {
+        field: value
+        for field in ("url", "model", "api_key_env")
+        if (value := getattr(args, f"{prefix}_{field}")) is not None
+    }
+    if not values:
+        return existing
+    return replace(existing or ClientConfig(), **values)
+
+
+def _reset_database(path: Path) -> None:
+    if path.exists():
+        with sqlite3.connect(path) as connection:
+            connection.execute("DROP TABLE IF EXISTS capability_results")
+            connection.execute("DROP TABLE IF EXISTS capability_runs")
+    with CapabilityStore(path):
+        pass
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "config.toml")
+    parser.add_argument("--database", help="SQLite path; relative paths start at the repo root")
+    parser.add_argument("--count", type=int, help="number of prompts; default: 64")
+    parser.add_argument("--capabilities", help="capabilities the tested model should have")
+    parser.add_argument("--batch-size", type=int, help="validator generation batch size")
+    parser.add_argument("--reset-db", action="store_true", help="drop and recreate capability tables")
+    for prefix in ("baseline", "candidate"):
+        parser.add_argument(f"--{prefix}-url", help=f"{prefix} model base URL")
+        parser.add_argument(f"--{prefix}-model", help=f"{prefix} model ID")
+        parser.add_argument(f"--{prefix}-api-key-env", help=f"{prefix} API key environment variable")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    config_path = _repo_path(args.config)
+    try:
+        if not config_path.exists():
+            shutil.copyfile(ROOT / "config.example.toml", config_path)
+        settings = load_config(config_path)
+        config = settings.capabilities
+        overrides = {
+            name: value
+            for name in ("count", "capabilities", "batch_size", "database")
+            if (value := getattr(args, name)) is not None
+        }
+        config = replace(
+            config,
+            **overrides,
+            baseline=_model_override(config.baseline, args, "baseline"),
+            candidate=_model_override(config.candidate, args, "candidate"),
+        )
+        config.validate()
+        changed = update_capability_config(config_path, config)
+        database = resolve_database_path(config.database)
+        if args.reset_db:
+            _reset_database(database)
+        else:
+            with CapabilityStore(database):
+                pass
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Capability configuration {'updated' if changed else 'unchanged'}: {config_path}")
+    print(f"Capability database {'reset' if args.reset_db else 'ready'}: {database}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

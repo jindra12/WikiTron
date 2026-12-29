@@ -10,6 +10,22 @@ final_validation_set_size = 512
 topics = ["agentic coding", "cybersecurity/terminal work", "math/STEM"]
 adaptive = true
 
+[capabilities]
+# Validator-generated regression suite; results are stored in repo-local SQLite.
+count = 64
+database = "data/capabilities.sqlite3"
+capabilities = "agentic coding, cybersecurity/terminal work, mathematics and STEM"
+batch_size = 8
+# Optional model overrides; by default both models use [trainee].
+# [capabilities.baseline]
+# url = "http://127.0.0.1:8000/v1"
+# model = "original-model"
+# api_key_env = "WIKITRON_API_KEY"
+# [capabilities.candidate]
+# url = "http://127.0.0.1:9000/v1"
+# model = "trained-model"
+# api_key_env = "WIKITRON_CANDIDATE_API_KEY"
+
 [trainee]
 url = "http://127.0.0.1:8000/v1"
 model = "cascade"

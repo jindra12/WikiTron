@@ -98,6 +98,34 @@ class DatasetConfig:
 
 
 @dataclass(frozen=True)
+class CapabilityConfig:
+    count: int = 64
+    database: str = "data/capabilities.sqlite3"
+    capabilities: str = "agentic coding, cybersecurity/terminal work, mathematics and STEM"
+    batch_size: int = 8
+    baseline: ClientConfig | None = None
+    candidate: ClientConfig | None = None
+
+    def validate(self) -> None:
+        if self.count <= 0 or self.batch_size <= 0:
+            raise ValueError("capability count and batch size must be positive")
+        if not self.database or not self.capabilities.strip():
+            raise ValueError("capability database and description are required")
+        if self.baseline is not None:
+            self.baseline.validate()
+        if self.candidate is not None:
+            self.candidate.validate()
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "CapabilityConfig":
+        values = dict(values)
+        for name in ("baseline", "candidate"):
+            if name in values:
+                values[name] = ClientConfig.from_dict(values[name])
+        return _from_dict(cls, values)
+
+
+@dataclass(frozen=True)
 class TrainingConfig:
     model_path: str = "models/model.gguf"
     trainer_path: str = "vendor/llama-tq/build/bin/llama-finetune"
@@ -178,6 +206,7 @@ class RagConfig:
 @dataclass(frozen=True)
 class Settings:
     datasets: DatasetConfig = field(default_factory=DatasetConfig)
+    capabilities: CapabilityConfig = field(default_factory=CapabilityConfig)
     trainee: ClientConfig = field(default_factory=ClientConfig)
     verifier: ClientConfig = field(default_factory=ClientConfig)
     retriever: RetrieverConfig = field(default_factory=RetrieverConfig)
@@ -189,6 +218,7 @@ class Settings:
         if not isinstance(self.verifier_command, str):
             raise ValueError("verifier_command must be a string")
         self.datasets.validate()
+        self.capabilities.validate()
         self.trainee.validate()
         self.verifier.validate()
         self.retriever.validate()
@@ -205,6 +235,7 @@ class Settings:
             raise ValueError(f"unknown configuration sections: {sorted(unknown)}")
         settings = cls(
             datasets=DatasetConfig.from_dict(values.get("datasets", {})),
+            capabilities=CapabilityConfig.from_dict(values.get("capabilities", {})),
             trainee=ClientConfig.from_dict(values.get("trainee", {})),
             verifier=ClientConfig.from_dict(values.get("verifier", {})),
             retriever=RetrieverConfig.from_dict(values.get("retriever", {})),
