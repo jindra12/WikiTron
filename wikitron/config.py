@@ -126,6 +126,63 @@ class CapabilityConfig:
 
 
 @dataclass(frozen=True)
+class SearchConfig:
+    api_key_env: str = "GOOGLE_API_KEY"
+    cx_env: str = "GOOGLE_CX"
+    endpoint: str = "https://www.googleapis.com/customsearch/v1"
+    timeout_seconds: float = 30.0
+    results: int = 5
+
+    def validate(self) -> None:
+        if not self.api_key_env or not self.cx_env or not self.endpoint:
+            raise ValueError("Google search credential names and endpoint are required")
+        if self.timeout_seconds <= 0 or self.results <= 0:
+            raise ValueError("Google search timeout and result count must be positive")
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "SearchConfig":
+        return _from_dict(cls, values)
+
+
+@dataclass(frozen=True)
+class MainTrainingConfig:
+    question_count: int = 3000
+    batch_size: int = 16
+    database: str = "data/capabilities.sqlite3"
+    output_dir: str = "data/main-training"
+    agents_policy_path: str = "AGENTS.md"
+    improvement_std_dev: float = 2.5
+    regression_std_dev: float = 2.0
+    max_tool_rounds: int = 8
+    search: SearchConfig = field(default_factory=SearchConfig)
+    baseline: ClientConfig | None = None
+    candidate: ClientConfig | None = None
+
+    def validate(self) -> None:
+        if self.question_count <= 0 or self.batch_size <= 0 or self.max_tool_rounds <= 0:
+            raise ValueError("main training counts and tool rounds must be positive")
+        if self.improvement_std_dev < 0 or self.regression_std_dev < 0:
+            raise ValueError("main training standard-deviation gates cannot be negative")
+        if not self.database or not self.output_dir or not self.agents_policy_path:
+            raise ValueError("main training database, output directory, and policy path are required")
+        self.search.validate()
+        if self.baseline is not None:
+            self.baseline.validate()
+        if self.candidate is not None:
+            self.candidate.validate()
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "MainTrainingConfig":
+        values = dict(values)
+        if "search" in values:
+            values["search"] = SearchConfig.from_dict(values["search"])
+        for name in ("baseline", "candidate"):
+            if name in values:
+                values[name] = ClientConfig.from_dict(values[name])
+        return _from_dict(cls, values)
+
+
+@dataclass(frozen=True)
 class TrainingConfig:
     model_path: str = "models/model.gguf"
     trainer_path: str = "vendor/llama-tq/build/bin/llama-finetune"
@@ -207,6 +264,7 @@ class RagConfig:
 class Settings:
     datasets: DatasetConfig = field(default_factory=DatasetConfig)
     capabilities: CapabilityConfig = field(default_factory=CapabilityConfig)
+    main_training: MainTrainingConfig = field(default_factory=MainTrainingConfig)
     trainee: ClientConfig = field(default_factory=ClientConfig)
     verifier: ClientConfig = field(default_factory=ClientConfig)
     retriever: RetrieverConfig = field(default_factory=RetrieverConfig)
@@ -219,6 +277,7 @@ class Settings:
             raise ValueError("verifier_command must be a string")
         self.datasets.validate()
         self.capabilities.validate()
+        self.main_training.validate()
         self.trainee.validate()
         self.verifier.validate()
         self.retriever.validate()
@@ -236,6 +295,7 @@ class Settings:
         settings = cls(
             datasets=DatasetConfig.from_dict(values.get("datasets", {})),
             capabilities=CapabilityConfig.from_dict(values.get("capabilities", {})),
+            main_training=MainTrainingConfig.from_dict(values.get("main_training", {})),
             trainee=ClientConfig.from_dict(values.get("trainee", {})),
             verifier=ClientConfig.from_dict(values.get("verifier", {})),
             retriever=RetrieverConfig.from_dict(values.get("retriever", {})),

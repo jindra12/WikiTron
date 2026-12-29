@@ -110,7 +110,8 @@ def build_rating_prompt(
         "candidate_answer": candidate_answer,
     }
     return (
-        "You are validating a capability regression test. Look specifically for the "
+        "You are validating a capability regression test. Use the google_search tool "
+        "to verify factual claims when the tool is available. Look specifically for the "
         "stated ability in both answers. Compare them with the reference answer, "
         "allowing equivalent correct answers. Rate each answer from 0 to 100, where "
         "100 is excellent and 0 is unusable. Return only a JSON object with 'baseline' "
@@ -425,10 +426,13 @@ def run_capability_workflow(
     validator_client: ChatClient,
     config: CapabilityConfig,
     database_path: str | Path | None = None,
+    regression_std_dev: float = 2.0,
 ) -> dict[str, Any]:
     """Generate, rate, compare, and persist a capability regression run."""
 
     config.validate()
+    if regression_std_dev < 0:
+        raise ValueError("regression standard-deviation gate cannot be negative")
     examples = generate_examples(validator_client, config)
     database = resolve_database_path(database_path or config.database)
     results: list[dict[str, Any]] = []
@@ -474,7 +478,7 @@ def run_capability_workflow(
                 results.append(result)
             baseline_stats = rating_statistics(baseline_ratings)
             candidate_stats = rating_statistics(candidate_ratings)
-            threshold = baseline_stats["mean"] - 2 * baseline_stats["std_dev"]
+            threshold = baseline_stats["mean"] - regression_std_dev * baseline_stats["std_dev"]
             passed = candidate_stats["mean"] >= threshold
             store.finish_run(
                 run_id, "completed", passed, baseline_stats, candidate_stats, threshold

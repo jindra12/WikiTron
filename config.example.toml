@@ -26,6 +26,35 @@ batch_size = 8
 # model = "trained-model"
 # api_key_env = "WIKITRON_CANDIDATE_API_KEY"
 
+[main_training]
+# Validator-driven baseline and AGENTS/Wikipedia-RAG experiment.
+question_count = 3000
+batch_size = 16
+database = "data/capabilities.sqlite3"
+output_dir = "data/main-training"
+agents_policy_path = "AGENTS.md"
+improvement_std_dev = 2.5
+regression_std_dev = 2.0
+max_tool_rounds = 8
+
+[main_training.search]
+# Google Custom Search JSON API credentials are read from the environment or .env.
+api_key_env = "GOOGLE_API_KEY"
+cx_env = "GOOGLE_CX"
+endpoint = "https://www.googleapis.com/customsearch/v1"
+timeout_seconds = 30
+results = 5
+# Optional model overrides; by default the main run uses [trainee] and the
+# capability candidate override when present.
+# [main_training.baseline]
+# url = "http://127.0.0.1:8000/v1"
+# model = "original-model"
+# api_key_env = "WIKITRON_API_KEY"
+# [main_training.candidate]
+# url = "http://127.0.0.1:9000/v1"
+# model = "trained-model"
+# api_key_env = "WIKITRON_CANDIDATE_API_KEY"
+
 [trainee]
 url = "http://127.0.0.1:8000/v1"
 model = "cascade"

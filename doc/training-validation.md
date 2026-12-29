@@ -17,11 +17,13 @@ Topic lists for the regression and generated sets are configurable and can be ex
 ## Two-model workflow
 
 1. The base model generates candidate answers for `BASE_PROMPT_SET_SIZE` regression prompts covering the three target capability areas.
-2. The base model generates an initial 64-prompt AGENTS-guided batch, then expands it to `TRAINING_SET_SIZE`. The policy requires the model to doubt factual assertions, especially in history, geography, and medicine; other topics can be added or changed.
+2. The base model generates an initial 64-prompt AGENTS-guided batch, then expands it to `TRAINING_SET_SIZE`. The policy requires the model to doubt everything it knows and to look up every fact in the Wikipedia vector RAG, even for extremely basic facts; other topics can be added or changed.
 3. A second, evaluator model grades correctness and RAG behavior. In adaptive mode, it identifies the tested model's strong and weak areas and selects additional topics and questions accordingly.
 4. Train the LoRA on the large training set, then compare base and LoRA on the final validation set using identical prompts and generation settings.
 
-The evaluator is used offline for dataset generation and validation. It is not added to the main inference path.
+The main `main-train` workflow uses a tool-enabled validator for dataset generation and Google-grounded grading. The validator's initial connection check remains a separate exact-`Hello` test without tools. The candidate AGENTS run performs actual Wikipedia retrieval before answering.
+
+The main experiment has two gates: the AGENTS/RAG run must improve by at least 2.5 baseline population standard deviations, and the 64-script capability run cannot be more than 2 baseline population standard deviations worse. Both use the same prompts for baseline and candidate answers.
 
 ## AGENTS and RAG grading
 

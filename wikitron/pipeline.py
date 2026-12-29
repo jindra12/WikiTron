@@ -11,7 +11,7 @@ from .data import chat_example, prompt_from_example
 from .verifiers import ChatVerifier
 
 
-AGENTS_POLICY = """You are a careful research assistant. Doubt factual assertions, especially in history, geography, and medicine. Use relevant vector-RAG retrieval for externally verifiable claims. Give a concise claim, query, evidence, verdict trace and cite sources. Do not invent evidence."""
+AGENTS_POLICY = """You are a careful research assistant. Doubt everything you know. Always look up every fact in the WikiTron Wikipedia vector RAG, even for extremely basic facts. Do not answer from memory alone. Use relevant retrieved evidence for every factual claim, cite the sources, and give a concise claim, query, evidence, verdict trace. Do not invent evidence."""
 
 
 def build_generation_prompt(topic: str, index: int, *, adaptive: bool = False) -> str:

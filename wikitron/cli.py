@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Sequence
 
 from .capabilities import run_capability_workflow
-from .clients import ChatClient, ClientError, HttpRetriever
+from .clients import ChatClient, ClientError, GoogleSearch, HttpRetriever, ToolCallingChatClient
 from .config import RAG_BUNDLE_SIZES, Settings, load_config
+from .main_training import run_main_training
 from .data import read_jsonl, write_jsonl
 from .pipeline import evaluate_dataset, generate_datasets
 from .rag import RagError, initialize_rag
@@ -62,6 +63,17 @@ def build_parser() -> argparse.ArgumentParser:
     capability_parser.add_argument("--count", type=int, help="number of prompts; default: 64")
     capability_parser.add_argument("--batch-size", type=int, help="validator generation batch size")
     capability_parser.add_argument("--database", help="SQLite results path")
+
+    main_train = commands.add_parser(
+        "main-train", help="run validator-driven baseline and AGENTS/RAG training"
+    )
+    main_train.add_argument("--questions", type=int, help="number of questions; default: 3000")
+    main_train.add_argument("--batch-size", type=int, help="validator generation batch size")
+    main_train.add_argument("--database", help="SQLite results path")
+    main_train.add_argument("--output-dir", help="generated dataset directory")
+    main_train.add_argument(
+        "--skip-training", action="store_true", help="evaluate models without running the LoRA trainer"
+    )
     return parser
 
 
@@ -69,6 +81,19 @@ def _write_evaluation(path: str | Path, results: list[dict]) -> None:
     output = Path(path)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def make_validator_client(settings: Settings):
+    """Build the tool-enabled validator used by every chat-based workflow."""
+
+    search = GoogleSearch(settings.main_training.search)
+    client = ToolCallingChatClient(
+        ChatClient(settings.verifier),
+        [search.tool_definition()],
+        search.execute_tool_call,
+        max_rounds=settings.main_training.max_tool_rounds,
+    )
+    return client, search
 
 
 def make_verifier(settings: Settings):
@@ -79,7 +104,8 @@ def make_verifier(settings: Settings):
             settings.verifier_command,
             timeout_seconds=settings.verifier.timeout_seconds,
         )
-    return ChatVerifier(ChatClient(settings.verifier))
+    validator, _ = make_validator_client(settings)
+    return ChatVerifier(validator)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -88,6 +114,45 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = load_config(args.config) if args.config else Settings()
         settings.validate()
+        if args.command == "main-train":
+            overrides = {
+                name: value
+                for name in ("batch_size", "database", "output_dir")
+                if (value := getattr(args, name)) is not None
+            }
+            if args.questions is not None:
+                overrides["question_count"] = args.questions
+            main_config = replace(settings.main_training, **overrides)
+            baseline_config = main_config.baseline or settings.trainee
+            candidate_config = (
+                main_config.candidate or settings.capabilities.candidate or settings.trainee
+            )
+            validator, search = make_validator_client(settings)
+            result = run_main_training(
+                ChatClient(baseline_config),
+                ChatClient(candidate_config),
+                validator,
+                HttpRetriever(settings.retriever),
+                search,
+                main_config,
+                capability_config=settings.capabilities,
+                training_config=None if args.skip_training else settings.training,
+            )
+            print(
+                f"main training run {result['run_id']}: "
+                f"baseline {result['baseline']['mean']:.2f} ± {result['baseline']['std_dev']:.2f}, "
+                f"AGENTS/RAG {result['candidate']['mean']:.2f} ± {result['candidate']['std_dev']:.2f}; "
+                f"improvement minimum {result['improvement_threshold']:.2f}"
+            )
+            print(f"improvement gate {'passed' if result['improvement_passed'] else 'failed'}")
+            if result["regression"] is not None:
+                regression = result["regression"]
+                print(
+                    f"64-script regression gate {'passed' if regression['passed'] else 'failed'}; "
+                    f"minimum {regression['threshold']:.2f}"
+                )
+            print(f"stored results in {result['database']}")
+            return 0 if result["passed"] else 1
         if args.command == "capabilities":
             overrides = {
                 name: value
@@ -98,7 +163,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = run_capability_workflow(
                 ChatClient(capability_config.baseline or settings.trainee),
                 ChatClient(capability_config.candidate or settings.trainee),
-                ChatClient(settings.verifier),
+                make_validator_client(settings)[0],
                 capability_config,
             )
             print(

@@ -53,6 +53,25 @@ class CliTests(unittest.TestCase):
         self.assertEqual(config.articles, 2)
         self.assertTrue(initialize.call_args.kwargs["skip_index"])
 
+    def test_main_train_command_overrides_question_count(self):
+        result = {
+            "run_id": 1,
+            "baseline": {"mean": 65, "std_dev": 2},
+            "candidate": {"mean": 70, "std_dev": 1},
+            "improvement_threshold": 70,
+            "improvement_passed": True,
+            "regression": None,
+            "passed": True,
+            "database": "results.sqlite3",
+        }
+        with patch("wikitron.cli.make_validator_client", return_value=(object(), object())), patch(
+            "wikitron.cli.run_main_training", return_value=result
+        ) as workflow, patch("builtins.print"):
+            status = main(["main-train", "--questions", "2", "--skip-training"])
+        self.assertEqual(status, 0)
+        self.assertEqual(workflow.call_args.args[5].question_count, 2)
+        self.assertIsNone(workflow.call_args.kwargs["training_config"])
+
 
 if __name__ == "__main__":
     unittest.main()
