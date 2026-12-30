@@ -21,6 +21,8 @@ Topic lists for the regression and generated sets are configurable and can be ex
 3. A second, evaluator model grades correctness and RAG behavior. In adaptive mode, it identifies the tested model's strong and weak areas and selects additional topics and questions accordingly.
 4. Train the LoRA on the large training set, then compare base and LoRA on the final validation set using identical prompts and generation settings.
 
+The input GGUF checkpoint is configurable through `training.model_path` or `--input-model` on `train`, `run`, and `main-train`, so a different compatible checkpoint can be trained without changing the workflow.
+
 The main `main-train` workflow treats the validator only as an OpenAI-compatible chat-completions endpoint. WikiTron sends ordinary chat requests and does not implement or assume a particular validator search provider or tool schema. The validator deployment should provide web search and Wikipedia RAG capabilities for dataset generation and grading; these are documentation requirements, not code dependencies. Its system prompt requires online verification from a reputable source (preferably Wikipedia-like), forbids unverified test questions, and requires the validator to stop when internet access is unavailable. The validator's initial connection check remains a separate exact-`Hello` test.
 
 The workflow is: the validator generates questions; the original trainee answers; the validator grades the baseline; the original trainee answers with AGENTS and Wikipedia RAG; the validator grades those answers; and, only if the AGENTS/RAG mean improves by at least 2.5 baseline population standard deviations, WikiTron trains LoRA on revision examples containing the baseline answer and the AGENTS/RAG answer. The 64-script regression runs after the optional training step.
@@ -44,3 +46,43 @@ RAG is required for externally verifiable factual claims. Math and code can use 
 ## Final validation
 
 The final validation set is held out from training and adaptive generation. Evaluate the base model and the LoRA adapter on the same examples and settings, and report correctness, RAG usage, evidence support, and regressions. The base-prompt regression set remains a quick gate, while the larger final validation set is the release check.
+
+## Pre-publish benchmarks
+
+The `prepublish` command runs AA benchmarks and writes deterministic JSON and SVG comparison artifacts. `--model-name` identifies the trained model and `--input-model` identifies the GGUF checkpoint used for training; both are parameters, not static values.
+
+The default `aa-omniscience` benchmark uses the public 300-question [AA-Omniscience v1.1 subset](https://huggingface.co/datasets/ArtificialAnalysis/AA-Omniscience-Public-v1.1) and the public [Artificial Analysis leaderboard](https://artificialanalysis.ai/evaluations/omniscience). Candidate requests use a no-tools abstention prompt, temperature 0, and no client-side token limit. It reports accuracy, hallucination rate, and the AA Omniscience net score `100 × (correct − incorrect) / total` for that subset. Partial and abstained answers count in the denominator but add no points. Other AA evaluations can be private and require their own harness or credentials. The leaderboard contains full-evaluation scores, so its comparison is indicative rather than an official public-subset ranking.
+
+```bash
+python -m wikitron prepublish \
+  --model-name jindra12/WikiTron-Nemotron \
+  --input-model models/model.gguf \
+  --benchmark aa-omniscience
+```
+
+For another AA benchmark test, use `--benchmark aa --aa-command 'python /path/to/harness.py --model {model_name} --input-model {input_model}'`. The harness must print JSON containing a numeric `score` and may include a `comparisons` list. The command supports `{output_dir}` as well. Repeating the command overwrites the same result and graph files.
+
+## Hugging Face publication
+
+A run is publishable only after both the improvement and capability non-regression gates pass. Publishing uses the Hugging Face Hub CLI (`hf`), so users must install it and authenticate before uploading:
+
+```bash
+python -m pip install -U "huggingface_hub"
+hf auth login
+```
+
+The final command stages and uploads the package:
+
+```bash
+python -m wikitron publish \
+  --repo-id jindra12/WikiTron-Nemotron \
+  --run-id 1 \
+  --adapter artifacts/adapter.lora.gguf \
+  --rag-workspace rag/small \
+  --base-model your-namespace/base-model \
+  --model-name jindra12/WikiTron-Nemotron \
+  --input-model models/model.gguf \
+  --benchmark-dir artifacts/prepublish
+```
+
+Replace the example run ID, repository name, adapter path, base model, trained model name, and input checkpoint with the values from the passed run. Use `--rag-file` to include a JSONL or XML.bz2 RAG source directly, `--dry-run` to stage without uploading, and `--private` for a private repository. The package includes the adapter, exact RAG installer and manifest, training/testing prompts and data, baseline and candidate evaluation results, regression results, pre-publish benchmark results and graphs, `AGENTS.md`, model card, license, and LFS attributes. The chosen model name and input checkpoint are recorded in the model card and package manifest. The base checkpoint and credentials are not included.

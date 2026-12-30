@@ -12,6 +12,8 @@ The training application uses the Python standard library; validator setup uses 
 - **Wikipedia data:** the [Wikimedia English Wikipedia dumps](https://dumps.wikimedia.org/enwiki/latest/). Downloads are stored in the ignored `rag/` directory.
 - **GraphRAG models:** an OpenAI-compatible chat and embedding endpoint, or the corresponding hosted API credentials. Set `GRAPHRAG_API_KEY` in the generated workspace `.env` or in the environment.
 - **Trainer build:** Git, CMake, a C/C++ compiler, and the pinned `vendor/llama-tq` submodule.
+- **Hugging Face publishing (optional):** the Hugging Face Hub CLI (`hf`) and an authenticated Hugging Face account. Install the CLI with `python -m pip install -U "huggingface_hub"` (or use the [standalone installer](https://huggingface.co/docs/huggingface_hub/en/installation)), then run `hf auth login`. It is needed only for `wikitron publish`; package dry-runs and tests do not require it.
+- **AA benchmarks (optional):** network access to the public AA-Omniscience dataset and leaderboard, plus the relevant AA harness and credentials for private evaluations. The SVG graphs use Python's standard library and need no plotting package.
 - **Vulkan trainer:** a Vulkan driver/runtime and Ubuntu packages `libvulkan-dev`, `spirv-headers`, `glslang-tools`, and `glslc`.
 - **Runtime services and data:** a GGUF model checkpoint, OpenAI-compatible chat endpoints for the trainee and verifier, a vector-RAG HTTP endpoint for training evaluation, and optionally an external verifier command. These are not needed for the unit tests.
 - **Validator model:** an OpenAI-compatible chat endpoint and API key. The installer tests the configured verifier with a real request; use `--skip-validator` for an offline installation.
@@ -66,6 +68,8 @@ pyenv exec python -m wikitron --config config.toml evaluate --input data/final_v
 ```
 
 Use `run` to perform all three steps in one invocation. Tests use fake clients and commands; they do not require model inference or a running RAG service. Generated datasets, adapters, evaluation results, local configuration, and downloaded environments are ignored by Git.
+
+The input GGUF checkpoint is configurable with `training.model_path` or the `--input-model` option on `train`, `run`, and `main-train`. This lets the same workflow train a different compatible checkpoint without editing the trainer command.
 
 Inspired by Microsoft's smarter RAG product and similar approaches to token embeddings, WikiTron would combine Nemotron with a local copy of Wikipedia and package the result as a single model—one that looks things up obsessively and might beat Claude.
 
@@ -151,6 +155,57 @@ The workflow stores progress incrementally in `data/capabilities.sqlite3` (or th
 2. **64-script non-regression:** after the optional LoRA training step, the existing capability workflow compares the original and configured candidate models on the same 64 prompts. The candidate mean must be at least `baseline mean - 2 × baseline population standard deviation` (configurable with `regression_std_dev`). Both gates must pass for a successful command exit.
 
 By default, training uses `[training]` and the regression candidate uses `[trainee]` or `[capabilities.candidate]`. To evaluate a separately served LoRA adapter, configure `[main_training.candidate]`; WikiTron does not restart or reconfigure the serving stack automatically.
+
+## Pre-publish AA benchmarks
+
+`prepublish` runs the selected benchmarks and writes `benchmark-results.json` plus SVG comparison graphs using only Python's standard library. The trained model is identified by `--model-name`; the checkpoint used for training is identified by `--input-model`. Neither value is hardcoded.
+
+The [AA-Omniscience public v1.1 subset](https://huggingface.co/datasets/ArtificialAnalysis/AA-Omniscience-Public-v1.1) contains 300 questions (methodology: [AA-Omniscience paper](https://arxiv.org/abs/2511.13029)). WikiTron downloads that CSV by default, asks the configured candidate model to answer each question without tools, using a temperature of 0 and no client-side token limit, and uses the configured validator to classify correct, incorrect, partial, and abstained answers. The candidate prompt instructs it to abstain when uncertain. The net score is `100 × (correct − incorrect) / total`; partial and abstained answers remain in the denominator but do not add points. WikiTron also reads the public [Artificial Analysis leaderboard](https://artificialanalysis.ai/evaluations/omniscience) for comparison models. The full AA evaluation can be private; the graph is explicitly a public-subset comparison, not a claim that WikiTron ran the complete official evaluation. Leaderboard scores come from the full evaluation, so the comparison is indicative rather than an official ranking.
+
+```bash
+pyenv exec python -m wikitron prepublish \
+  --model-name jindra12/WikiTron-Nemotron \
+  --input-model models/model.gguf \
+  --benchmark aa-omniscience \
+  --limit 300
+```
+
+Use `--dataset /path/to/aa.csv` for an offline copy and `--comparison-count 0` for a local-only graph. To run an AA harness such as ITBench-AA or another AA benchmark test, supply its command with `--benchmark aa --aa-command`. The command may use `{model_name}`, `{input_model}`, and `{output_dir}` placeholders and must print one JSON object with a numeric `score` and an optional `comparisons` list:
+
+```bash
+pyenv exec python -m wikitron prepublish \
+  --model-name jindra12/WikiTron-Nemotron \
+  --input-model models/model.gguf \
+  --benchmark aa \
+  --aa-command 'python /path/to/aa-harness.py --model {model_name} --input-model {input_model}'
+```
+
+AA evaluations marked private still require their own dataset, credentials, or harness; WikiTron does not pretend that every AA test is open. Repeating `prepublish` overwrites the same artifacts rather than duplicating them.
+
+## Publishing a passed model
+
+After a main-training run passes both the 2.5-standard-deviation improvement gate and the capability regression gate, install and authenticate the Hugging Face CLI if you have not already:
+
+```bash
+pyenv exec python -m pip install -U "huggingface_hub"
+pyenv exec hf auth login
+```
+
+Stage and upload a package with the final command (replace the example run ID and repository name):
+
+```bash
+pyenv exec python -m wikitron publish \
+  --repo-id jindra12/WikiTron-Nemotron \
+  --run-id 1 \
+  --adapter artifacts/adapter.lora.gguf \
+  --rag-workspace rag/small \
+  --base-model your-namespace/base-model \
+  --model-name jindra12/WikiTron-Nemotron \
+  --input-model models/model.gguf \
+  --benchmark-dir artifacts/prepublish
+```
+
+Use `--rag-file rag/small/input/wikipedia.jsonl` instead of `--rag-workspace` to include the RAG source directly. Add `--dry-run` to stage the package without uploading, or `--private` to create a private Hub repository. The package contains the LoRA adapter, exact RAG installer/manifest, training and testing prompts and JSONL data, baseline-versus-candidate metrics, capability regression results, pre-publish benchmark results and graphs, `AGENTS.md`, a model card, license, and Hugging Face LFS attributes. The chosen model name and input checkpoint are recorded in the model card and `package-manifest.json`. The base GGUF checkpoint and credentials are not included.
 
 ## Wikipedia GraphRAG
 

@@ -1,0 +1,230 @@
+"""Standalone installer for the exact Wikipedia RAG bundle in a published package."""
+
+from __future__ import annotations
+
+import argparse
+import bz2
+import json
+import re
+import shutil
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+
+
+def _local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _child_text(element: ET.Element | None, name: str) -> str:
+    if element is None:
+        return ""
+    for child in element:
+        if _local_name(child.tag) == name:
+            return child.text or ""
+    return ""
+
+
+def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) -> int:
+    """Convert Wikimedia XML bz2 files to GraphRAG JSONL without WikiTron installed."""
+
+    if not paths:
+        raise RuntimeError("no Wikipedia dump files were selected")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    partial = output_path.with_name(output_path.name + ".part")
+    count = 0
+    try:
+        with partial.open("w", encoding="utf-8") as output:
+            for path in paths:
+                with bz2.open(path, "rt", encoding="utf-8") as stream:
+                    for _, element in ET.iterparse(stream, events=("end",)):
+                        if _local_name(element.tag) != "page":
+                            continue
+                        title = _child_text(element, "title")
+                        page_id = _child_text(element, "id")
+                        revision = next(
+                            (child for child in element if _local_name(child.tag) == "revision"),
+                            None,
+                        )
+                        text = _child_text(revision, "text")
+                        if title and text:
+                            row = {"id": page_id or title, "title": title, "text": text}
+                            output.write(json.dumps(row, ensure_ascii=False) + "\n")
+                            count += 1
+                        element.clear()
+                        if max_articles and count >= max_articles:
+                            break
+                if max_articles and count >= max_articles:
+                    break
+    except (OSError, ET.ParseError, UnicodeError) as exc:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(f"could not convert Wikipedia dump: {exc}") from exc
+    if not count:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError("the selected Wikipedia dump contains no articles")
+    partial.replace(output_path)
+    return count
+
+
+def _download(url: str, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    partial = destination.with_name(destination.name + ".part")
+    request = Request(url, headers={"User-Agent": "WikiTron-RAG-installer/1.0"})
+    try:
+        with urlopen(request, timeout=120) as response, partial.open("wb") as output:
+            shutil.copyfileobj(response, output, length=1024 * 1024)
+        partial.replace(destination)
+    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(f"could not download {url}: {exc}") from exc
+
+
+def _section_bounds(lines: list[str], section: str) -> tuple[int, int]:
+    try:
+        start = lines.index(f"{section}:")
+    except ValueError as exc:
+        raise RuntimeError(f"GraphRAG settings have no {section} section") from exc
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
+        if line and not line[0].isspace() and line.endswith(":"):
+            end = index
+            break
+    return start, end
+
+
+def _set_input_settings(lines: list[str]) -> None:
+    start, end = _section_bounds(lines, "input")
+    values = {"type": "jsonl", "id_column": "id", "title_column": "title", "text_column": "text"}
+    type_index = next(
+        (index for index in range(start + 1, end) if lines[index].startswith("  type:")),
+        None,
+    )
+    for key, value in values.items():
+        index = next(
+            (index for index in range(start + 1, end) if lines[index].startswith(f"  {key}:")),
+            None,
+        )
+        if index is not None:
+            lines[index] = f"  {key}: {value}"
+    missing = [
+        f"  {key}: {value}"
+        for key, value in values.items()
+        if not any(line.startswith(f"  {key}:") for line in lines[start + 1 : end])
+    ]
+    if missing:
+        insert_at = (type_index + 1) if type_index is not None else start + 1
+        lines[insert_at:insert_at] = missing
+
+
+def _set_model_settings(lines: list[str], section: str, model: str, api_base: str) -> None:
+    start, end = _section_bounds(lines, section)
+    model_id = next(
+        (index for index in range(start + 1, end) if re.match(r"^  \S.*:$", lines[index])),
+        None,
+    )
+    if model_id is None:
+        raise RuntimeError(f"GraphRAG settings have no model in {section}")
+    model_index = next(
+        (index for index in range(model_id + 1, end) if lines[index].startswith("    model:")),
+        None,
+    )
+    if model_index is None:
+        raise RuntimeError(f"GraphRAG settings have no model name in {section}")
+    lines[model_index] = f"    model: {model}"
+    api_index = next(
+        (index for index in range(model_index + 1, end) if lines[index].startswith("    api_base:")),
+        None,
+    )
+    if not api_base:
+        if api_index is not None:
+            del lines[api_index]
+        return
+    if api_index is not None:
+        lines[api_index] = f"    api_base: {api_base}"
+    else:
+        lines.insert(model_index + 1, f"    api_base: {api_base}")
+
+
+def configure_settings(path: Path, config: dict) -> None:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    _set_input_settings(lines)
+    _set_model_settings(lines, "completion_models", config["model"], config.get("api_base", ""))
+    _set_model_settings(
+        lines, "embedding_models", config["embedding_model"], config.get("api_base", "")
+    )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _run_graphrag(workspace: Path, config: dict, command: str) -> None:
+    arguments = [sys.executable, "-m", "graphrag", command, "--root", str(workspace)]
+    if command == "init":
+        arguments.extend(["--model", config["model"], "--embedding", config["embedding_model"]])
+    else:
+        arguments.extend(["--method", config["method"]])
+    subprocess.run(arguments, check=True, cwd=workspace)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", help="directory for the rebuilt GraphRAG workspace")
+    parser.add_argument("--skip-index", action="store_true")
+    args = parser.parse_args(argv)
+    root = Path(__file__).resolve().parent
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    config = manifest["config"]
+    workspace = Path(args.workspace) if args.workspace else root / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    input_path = workspace / "input" / "wikipedia.jsonl"
+    included = manifest.get("included_file")
+    if included:
+        source = root / included
+        if not source.is_file():
+            raise RuntimeError(f"included RAG file is missing: {source}")
+        if source.name.endswith(".jsonl"):
+            input_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, input_path)
+            articles = manifest.get("articles", 0)
+        elif source.name.endswith(".bz2"):
+            articles = convert_dump([source], input_path, manifest.get("articles", 0))
+        else:
+            raise RuntimeError("included RAG file must be .jsonl or .xml.bz2")
+    else:
+        urls = manifest["sources"]["urls"]
+        if not urls:
+            raise RuntimeError("RAG manifest contains no source URLs or included file")
+        paths = []
+        for url in urls:
+            name = Path(urlparse(url).path).name
+            if not name:
+                raise RuntimeError(f"source URL has no filename: {url}")
+            destination = workspace / "downloads" / name
+            if not destination.exists() or destination.stat().st_size == 0:
+                _download(url, destination)
+            paths.append(destination)
+        articles = convert_dump(paths, input_path, manifest.get("articles", 0))
+
+    settings_path = workspace / "settings.yaml"
+    packaged_settings = root / "settings.yaml"
+    if packaged_settings.exists():
+        shutil.copy2(packaged_settings, settings_path)
+    elif not settings_path.exists():
+        _run_graphrag(workspace, config, "init")
+    configure_settings(settings_path, config)
+    if not args.skip_index:
+        _run_graphrag(workspace, config, "index")
+    (workspace / "install.json").write_text(
+        json.dumps({"manifest": manifest, "articles": articles}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"Wikipedia RAG workspace: {workspace}")
+    print(f"articles: {articles}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

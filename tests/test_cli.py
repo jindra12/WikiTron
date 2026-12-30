@@ -53,6 +53,26 @@ class CliTests(unittest.TestCase):
         self.assertEqual(config.articles, 2)
         self.assertTrue(initialize.call_args.kwargs["skip_index"])
 
+    def test_train_command_accepts_input_model(self):
+        with patch("wikitron.cli.train", return_value=Path("adapter.lora.gguf")) as trainer:
+            self.assertEqual(main(["train", "--input-model", "models/other.gguf"]), 0)
+        self.assertEqual(trainer.call_args.args[0].model_path, "models/other.gguf")
+
+    def test_prepublish_command_passes_model_parameters(self):
+        result = {"results_path": "artifacts/prepublish/benchmark-results.json", "graphs": []}
+        with patch("wikitron.cli.run_prepublish", return_value=result) as workflow, patch(
+            "wikitron.cli.make_validator_client", return_value=object()
+        ), patch("builtins.print"):
+            status = main([
+                "prepublish", "--model-name", "jindra12/Test-Model",
+                "--input-model", "models/test.gguf", "--benchmark", "aa",
+                "--aa-command", "harness {model_name}",
+            ])
+        self.assertEqual(status, 0)
+        self.assertEqual(workflow.call_args.kwargs["model_name"], "jindra12/Test-Model")
+        self.assertEqual(workflow.call_args.kwargs["input_model"], "models/test.gguf")
+        self.assertEqual(workflow.call_args.kwargs["benchmarks"], ["aa"])
+
     def test_main_train_command_overrides_question_count(self):
         result = {
             "run_id": 1,

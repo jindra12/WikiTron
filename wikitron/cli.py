@@ -10,15 +10,17 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Sequence
 
+from .benchmarks import AA_OMNISCIENCE_DATASET_URL, BenchmarkError, run_prepublish
 from .capabilities import run_capability_workflow
 from .clients import ChatClient, ClientError, HttpRetriever
 from .config import RAG_BUNDLE_SIZES, Settings, load_config
 from .main_training import run_main_training
 from .data import read_jsonl, write_jsonl
 from .pipeline import evaluate_dataset, generate_datasets
+from .publish import publish_package
 from .rag import RagError, initialize_rag
 from .resources import CommandError
-from .training import train
+from .training import adapter_path, train
 from .verifiers import ChatVerifier, CommandVerifier
 
 
@@ -31,6 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument("--output-dir", default="data")
 
     train_parser = commands.add_parser("train", help="train a GGUF LoRA adapter")
+    train_parser.add_argument("--input-model", help="GGUF checkpoint to train from")
     train_parser.set_defaults(command="train")
 
     evaluate = commands.add_parser("evaluate", help="evaluate an existing JSONL dataset")
@@ -42,6 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--output-dir", default="data")
     run.add_argument("--evaluation-output", default="artifacts/evaluation.json")
     run.add_argument("--no-retriever", action="store_true")
+    run.add_argument("--input-model", help="GGUF checkpoint to train from")
 
     init_rag = commands.add_parser("init-rag", help="download Wikipedia and initialize GraphRAG")
     init_rag.add_argument("--size", choices=RAG_BUNDLE_SIZES)
@@ -71,9 +75,45 @@ def build_parser() -> argparse.ArgumentParser:
     main_train.add_argument("--batch-size", type=int, help="validator generation batch size")
     main_train.add_argument("--database", help="SQLite results path")
     main_train.add_argument("--output-dir", help="generated dataset directory")
+    main_train.add_argument("--input-model", help="GGUF checkpoint to train from")
     main_train.add_argument(
         "--skip-training", action="store_true", help="evaluate models without running the LoRA trainer"
     )
+    prepublish_parser = commands.add_parser(
+        "prepublish", help="run AA benchmarks and generate comparison graphs"
+    )
+    prepublish_parser.add_argument("--model-name", required=True, help="name of the trained model")
+    prepublish_parser.add_argument("--input-model", help="GGUF checkpoint used for training")
+    prepublish_parser.add_argument("--output-dir", default="artifacts/prepublish")
+    prepublish_parser.add_argument(
+        "--benchmark", dest="benchmarks", action="append", choices=("aa-omniscience", "aa"),
+        help="benchmark to run; repeat for multiple benchmarks (default: aa-omniscience)",
+    )
+    prepublish_parser.add_argument(
+        "--aa-command", action="append", default=[],
+        help="AA harness command; supports {model_name}, {input_model}, and {output_dir}",
+    )
+    prepublish_parser.add_argument("--dataset", help="local path or URL for AA-Omniscience CSV")
+    prepublish_parser.add_argument("--limit", type=int, help="maximum AA-Omniscience questions")
+    prepublish_parser.add_argument("--comparison-count", type=int, default=10)
+    prepublish_parser.add_argument("--timeout", type=float, default=3600.0)
+    publish_parser = commands.add_parser(
+        "publish", help="package and publish a fully passed WikiTron run"
+    )
+    publish_parser.add_argument("--repo-id", required=True, help="Hugging Face namespace/name")
+    publish_parser.add_argument("--run-id", type=int, help="main-training run; default: latest passed run")
+    publish_parser.add_argument("--adapter", help="LoRA .lora.gguf path")
+    publish_parser.add_argument("--database", help="main-training SQLite results path")
+    publish_parser.add_argument("--output-dir", default="artifacts/publish")
+    publish_parser.add_argument("--rag-workspace", help="existing exact RAG workspace")
+    publish_parser.add_argument("--rag-file", help="include a .jsonl or .xml.bz2 RAG file directly")
+    publish_parser.add_argument("--base-model", help="optional Hugging Face base model repo ID")
+    publish_parser.add_argument("--model-name", help="trained model name; default: run candidate model")
+    publish_parser.add_argument("--input-model", help="GGUF checkpoint used for training")
+    publish_parser.add_argument("--benchmark-dir", help="directory containing prepublish results and graphs")
+    publish_parser.add_argument("--license", default="mit", help="model-card license identifier")
+    publish_parser.add_argument("--private", action="store_true", help="create a private Hub repository")
+    publish_parser.add_argument("--dry-run", action="store_true", help="stage the package without uploading")
     return parser
 
 
@@ -107,6 +147,55 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = load_config(args.config) if args.config else Settings()
         settings.validate()
+        if args.command == "prepublish":
+            candidate_config = (
+                settings.main_training.candidate
+                or settings.capabilities.candidate
+                or settings.trainee
+            )
+            result = run_prepublish(
+                client=ChatClient(candidate_config),
+                validator_client=make_validator_client(settings),
+                model_name=args.model_name,
+                input_model=args.input_model or settings.training.model_path,
+                output_dir=args.output_dir,
+                benchmarks=args.benchmarks or ["aa-omniscience"],
+                aa_commands=args.aa_command,
+                dataset=args.dataset or AA_OMNISCIENCE_DATASET_URL,
+                limit=args.limit,
+                comparison_count=args.comparison_count,
+                timeout_seconds=args.timeout,
+            )
+            print(f"benchmark results: {result['results_path']}")
+            for graph in result["graphs"]:
+                print(f"comparison graph: {graph}")
+            return 0
+        if args.command == "publish":
+            training = settings.training
+            adapter = args.adapter or str(Path(training.working_directory) / adapter_path(training))
+            result = publish_package(
+                repo_id=args.repo_id,
+                adapter_path=adapter,
+                database_path=args.database or settings.main_training.database,
+                output_dir=args.output_dir,
+                rag_config=settings.rag,
+                rag_workspace=args.rag_workspace or str(Path(settings.rag.root) / settings.rag.size),
+                rag_file=args.rag_file,
+                run_id=args.run_id,
+                base_model=args.base_model,
+                model_name=args.model_name,
+                input_model=args.input_model or settings.training.model_path,
+                benchmark_dir=args.benchmark_dir,
+                license_id=args.license,
+                upload=not args.dry_run,
+                private=args.private,
+            )
+            print(f"package staged at {result['package_dir']}")
+            if result["uploaded"]:
+                print(f"published {result['url']}")
+            else:
+                print("dry run: Hugging Face upload skipped")
+            return 0
         if args.command == "main-train":
             overrides = {
                 name: value
@@ -128,7 +217,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 HttpRetriever(settings.retriever),
                 main_config,
                 capability_config=settings.capabilities,
-                training_config=None if args.skip_training else settings.training,
+                training_config=None if args.skip_training else replace(
+                    settings.training, model_path=args.input_model or settings.training.model_path
+                ),
             )
             print(
                 f"main training run {result['run_id']}: "
@@ -204,7 +295,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"wrote {len(examples)} {name} examples to {output_dir / filename}")
             return 0
         if args.command == "train":
-            adapter = train(settings.training)
+            training_config = replace(
+                settings.training, model_path=args.input_model or settings.training.model_path
+            )
+            adapter = train(training_config)
             print(f"training finished; expected adapter: {adapter}")
             return 0
         if args.command == "evaluate":
@@ -221,7 +315,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             for name, examples in datasets.items():
                 filename = "train.jsonl" if name == "training" else f"{name}.jsonl"
                 write_jsonl(output_dir / filename, examples)
-            training = replace(settings.training, data_path=str(output_dir / "train.jsonl"))
+            training = replace(
+                settings.training,
+                data_path=str(output_dir / "train.jsonl"),
+                model_path=args.input_model or settings.training.model_path,
+            )
             adapter = train(training)
             verifier = make_verifier(settings)
             retriever = None if args.no_retriever else HttpRetriever(settings.retriever)
@@ -231,7 +329,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"wrote {len(results)} evaluations to {args.evaluation_output}")
             return 0
         parser.error(f"unknown command: {args.command}")
-    except (ClientError, CommandError, OSError, ValueError, RagError, sqlite3.Error) as exc:
+    except (BenchmarkError, ClientError, CommandError, OSError, ValueError, RagError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 1
