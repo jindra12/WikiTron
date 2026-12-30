@@ -15,10 +15,12 @@ from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
 from .config import RagConfig
+from .env import read_env_file, write_env_value
 from .resources import run_command
 
 DUMP_ROOT = "https://dumps.wikimedia.org/enwiki/latest/"
 BUNDLE_SHARDS = {"small": 1, "medium": 2, "large": 5}
+CONVERSION_FORMAT_VERSION = 2
 _SHARD_NAME = re.compile(
     r"enwiki-latest-pages-articles-multistream(?P<number>\d+)\.xml-p\d+p\d+\.bz2$"
 )
@@ -136,7 +138,7 @@ def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) ->
                         text = _child_text(revision, "text")
                         if title and text:
                             row = {"id": page_id or title, "title": title, "text": text}
-                            output.write(json.dumps(row, ensure_ascii=False) + "\n")
+                            output.write(json.dumps(row, ensure_ascii=True) + "\n")
                             count += 1
                         element.clear()
                         if max_articles and count >= max_articles:
@@ -233,7 +235,16 @@ def configure_settings(path: Path, config: RagConfig) -> None:
 
 
 def _run_graphrag(workspace: Path, config: RagConfig, command: str) -> None:
-    arguments = [sys.executable, "-m", "graphrag", command, "--root", str(workspace)]
+    if config.api_key_env:
+        api_key = os.environ.get(config.api_key_env, "")
+        if not api_key:
+            api_key = read_env_file(Path(__file__).resolve().parent.parent / ".env").get(
+                config.api_key_env, ""
+            )
+        if api_key:
+            os.environ["GRAPHRAG_API_KEY"] = api_key
+            write_env_value(workspace / ".env", "GRAPHRAG_API_KEY", api_key)
+    arguments = [sys.executable, "-m", "wikitron.graphrag_compat", command, "--root", str(workspace)]
     if command == "init":
         arguments.extend(["--model", config.model, "--embedding", config.embedding_model])
     else:
@@ -309,7 +320,11 @@ def initialize_rag(
             saved = json.loads(conversion_marker.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise RagError(f"invalid conversion manifest: {conversion_marker}") from exc
-        if saved.get("signature") == signature and saved.get("max_articles") == config.articles:
+        if (
+            saved.get("signature") == signature
+            and saved.get("max_articles") == config.articles
+            and saved.get("version") == CONVERSION_FORMAT_VERSION
+        ):
             articles = saved.get("articles", 0)
         else:
             converted = True
@@ -320,6 +335,7 @@ def initialize_rag(
         conversion_marker.write_text(
             json.dumps(
                 {
+                    "version": CONVERSION_FORMAT_VERSION,
                     "signature": signature,
                     "max_articles": config.articles,
                     "articles": articles,

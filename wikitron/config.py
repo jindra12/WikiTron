@@ -164,6 +164,11 @@ class MainTrainingConfig:
 @dataclass(frozen=True)
 class TrainingConfig:
     model_path: str = "models/model.gguf"
+    model_file: str = ""
+    model_revision: str = ""
+    model_output_dir: str = "models"
+    inference_binary: str = ""
+    skip_model_validation: bool = False
     trainer_path: str = "vendor/llama-tq/build/bin/llama-finetune"
     data_path: str = "data/train.jsonl"
     output_prefix: str = "artifacts/adapter"
@@ -183,9 +188,14 @@ class TrainingConfig:
     resources: ResourceLimits = field(default_factory=ResourceLimits)
 
     def validate(self) -> None:
-        for name in ("model_path", "trainer_path", "data_path", "output_prefix"):
+        for name in ("model_path", "model_output_dir", "trainer_path", "data_path", "output_prefix"):
             if not getattr(self, name):
                 raise ValueError(f"{name} is required")
+        for name in ("model_file", "model_revision", "inference_binary"):
+            if not isinstance(getattr(self, name), str):
+                raise ValueError(f"{name} must be a string")
+        if not isinstance(self.skip_model_validation, bool):
+            raise ValueError("skip_model_validation must be a boolean")
         if self.rank <= 0 or self.alpha <= 0 or self.learning_rate <= 0:
             raise ValueError("LoRA rank, alpha, and learning rate must be positive")
         if self.epochs <= 0:
@@ -220,6 +230,8 @@ class RagConfig:
     embedding_model: str = "text-embedding-3-large"
     method: str = "standard"
     api_base: str = ""
+    api_key_env: str = "GRAPHRAG_API_KEY"
+    use_validator: bool = True
     timeout_seconds: float = 86400.0
 
     def validate(self) -> None:
@@ -227,6 +239,8 @@ class RagConfig:
             raise ValueError(f"rag size must be one of {RAG_BUNDLE_SIZES}")
         if not self.root or not self.model or not self.embedding_model:
             raise ValueError("rag root, model, and embedding_model are required")
+        if not isinstance(self.api_key_env, str) or not isinstance(self.use_validator, bool):
+            raise ValueError("rag api_key_env must be a string and use_validator must be boolean")
         if self.articles < 0:
             raise ValueError("rag articles cannot be negative")
         if self.method not in {"standard", "fast"}:

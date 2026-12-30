@@ -12,7 +12,7 @@ The training application uses the Python standard library; validator setup uses 
 - **Wikipedia data:** the [Wikimedia English Wikipedia dumps](https://dumps.wikimedia.org/enwiki/latest/). Downloads are stored in the ignored `rag/` directory.
 - **GraphRAG models:** an OpenAI-compatible chat and embedding endpoint, or the corresponding hosted API credentials. Set `GRAPHRAG_API_KEY` in the generated workspace `.env` or in the environment.
 - **Trainer build:** Git, CMake, a C/C++ compiler, and the pinned `vendor/llama-tq` submodule.
-- **Hugging Face publishing (optional):** the Hugging Face Hub CLI (`hf`) and an authenticated Hugging Face account. Install the CLI with `python -m pip install -U "huggingface_hub"` (or use the [standalone installer](https://huggingface.co/docs/huggingface_hub/en/installation)), then run `hf auth login`. It is needed only for `wikitron publish`; package dry-runs and tests do not require it.
+- **Hugging Face Hub CLI (`hf`):** required for Hugging Face model downloads and publishing. Install it with `python -m pip install -U "huggingface_hub"` (or use the [standalone installer](https://huggingface.co/docs/huggingface_hub/en/installation)), then run `hf auth login`. Public downloads may work without a token; private or gated repositories need a read token, and publishing needs a write token. Package dry-runs and tests do not require authentication.
 - **AA benchmarks (optional):** network access to the public AA-Omniscience dataset and leaderboard, plus the relevant AA harness and credentials for private evaluations. The SVG graphs use Python's standard library and need no plotting package.
 - **Vulkan trainer:** a Vulkan driver/runtime and Ubuntu packages `libvulkan-dev`, `spirv-headers`, `glslang-tools`, and `glslc`.
 - **Runtime services and data:** a GGUF model checkpoint, OpenAI-compatible chat endpoints for the trainee and verifier, a vector-RAG HTTP endpoint for training evaluation, and optionally an external verifier command. These are not needed for the unit tests.
@@ -54,7 +54,7 @@ Initialize the pinned trainer submodule and build it from the repository root. V
 ```bash
 git submodule update --init --recursive
 cmake -S vendor/llama-tq -B vendor/llama-tq/build -DGGML_CUDA=OFF -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build vendor/llama-tq/build -j2 --target llama-finetune
+cmake --build vendor/llama-tq/build -j2 --target llama-finetune llama-cli
 ```
 
 The chat endpoints must implement OpenAI-compatible chat completions. Both a base URL such as `http://127.0.0.1:8000/v1` and a full `/chat/completions` URL are accepted. The retriever accepts `{"query": "...", "limit": 3}` and returns either a JSON list or `{"results": [...]}`. A verifier returns JSON with boolean `correct`, `rag_used`, and `evidence_supported` fields and an optional string `reason`.
@@ -70,6 +70,31 @@ pyenv exec python -m wikitron --config config.toml evaluate --input data/final_v
 Use `run` to perform all three steps in one invocation. Tests use fake clients and commands; they do not require model inference or a running RAG service. Generated datasets, adapters, evaluation results, local configuration, and downloaded environments are ignored by Git.
 
 The input GGUF checkpoint is configurable with `training.model_path` or the `--input-model` option on `train`, `run`, `main-train`, `batch`, and saved schedules. This lets the same workflow train a different compatible checkpoint without editing the trainer command.
+
+### Model input and Hello world validation
+
+`--input-model` accepts either a local GGUF path or a Hugging Face `namespace/repo` ID. Hugging Face inputs are downloaded with the `hf` CLI into `models/<namespace>__<repo>/` by default; use `--model-output-dir` to change the cache. Select a particular file with `--model-file` (required when a repository contains multiple GGUF files), and optionally pin `--model-revision`. Local paths are used directly.
+
+Before training, WikiTron checks the GGUF header and runs a bounded `Hello world` generation with the pinned `llama-cli` binary. Build that binary alongside the trainer:
+
+```bash
+cmake --build vendor/llama-tq/build -j2 --target llama-cli
+```
+
+From inside the WikiTron repository folder, authenticate the Hugging Face CLI:
+
+```bash
+pyenv exec hf auth login
+```
+
+You can preflight either input form without starting training:
+
+```bash
+pyenv exec python -m wikitron prepare-model --input-model jindra12/example-model --model-file model.gguf
+pyenv exec python -m wikitron prepare-model --input-model /path/to/model.gguf
+```
+
+The command prints the resolved path, source, download status, and validation output. Use `--skip-model-validation` only when you intentionally want to defer the inference check. The same resolution and validation happen automatically in training, batch, and saved-schedule runs.
 
 Inspired by Microsoft's smarter RAG product and similar approaches to token embeddings, WikiTron would combine Nemotron with a local copy of Wikipedia and package the result as a single model—one that looks things up obsessively and might beat Claude.
 
@@ -218,7 +243,7 @@ AA evaluations marked private still require their own dataset, credentials, or h
 
 ## Publishing a passed model
 
-After a main-training run passes both the 2.5-standard-deviation improvement gate and the capability regression gate, install and authenticate the Hugging Face CLI if you have not already:
+After a main-training run passes both the 2.5-standard-deviation improvement gate and the capability regression gate, install and authenticate the Hugging Face CLI if you have not already. Run these commands from inside the WikiTron repository folder:
 
 ```bash
 pyenv exec python -m pip install -U "huggingface_hub"
@@ -240,6 +265,8 @@ pyenv exec python -m wikitron publish \
 ```
 
 Use `--rag-file rag/small/input/wikipedia.jsonl` instead of `--rag-workspace` to include the RAG source directly. Add `--dry-run` to stage the package without uploading, or `--private` to create a private Hub repository. The package contains the LoRA adapter, exact RAG installer/manifest, training and testing prompts and JSONL data, baseline-versus-candidate metrics, capability regression results, pre-publish benchmark results and graphs, `AGENTS.md`, a model card, license, and Hugging Face LFS attributes. The chosen model name and input checkpoint are recorded in the model card and `package-manifest.json`. The package uses the AGENTS policy snapshot stored with the run. The base GGUF checkpoint and credentials are not included.
+
+The package also records speed measurements for the baseline test, AGENTS/RAG test, and LoRA test. Each measured phase includes prompt count, mean and median seconds per prompt, and tokens/second when the API reports completion-token usage. AGENTS/RAG and LoRA timings include Wikipedia retrieval; retrieval-only means are stored separately. These values appear in the model card, `evaluation.json`, and `package-manifest.json`. Runs created before timing capture are marked `not_measured` rather than assigned invented values.
 
 ## Wikipedia GraphRAG
 
@@ -266,10 +293,23 @@ Run the installer with a selected bundle size:
 Or run the command directly from the repository root:
 
 ```bash
-pyenv exec python -m wikitron init-rag --size small --articles 1000
+pyenv exec python -m wikitron --config config.toml init-rag --size small --articles 1000
 ```
 
-GraphRAG indexing needs an API key in `rag/<size>/.env` or the environment. For a local OpenAI-compatible endpoint, set `api_base` in `config.toml` or pass `--api-base`. A custom dump can be supplied with `--dump-url`; `articles = 0` in `[rag]` means all articles in the selected shards.
+By default, `init-rag` uses the `[verifier]` OpenAI client for GraphRAG: its URL, model, and `api_key_env` are copied into the GraphRAG settings, and the validator key from the repository's ignored `.env` is passed to GraphRAG. Set `use_validator = false` in `[rag]` to use the standalone `api_base`, `model`, and `api_key_env` settings instead. The embedding model must be available at that endpoint; on this box, `[rag]` uses `embedding_model = "oracle-embedding"` with the validator router. CLI `--api-base` and `--model` remain explicit overrides.
+
+Run the intended installer with the validator options (the saved validator key is reused, and supplying options makes the validator check non-interactive):
+
+```bash
+./install.sh --rag-size large \
+  --validator-url http://127.0.0.1:10110/v1 \
+  --validator-model chonk \
+  --validator-reasoning low
+```
+
+GraphRAG indexing needs an API key in `rag/<size>/.env` or the environment when validator integration is disabled. A custom dump can be supplied with `--dump-url`; `articles = 0` in `[rag]` means all articles in the selected shards.
+
+The pinned GraphRAG release stores structured input as nested Parquet data. WikiTron's compatibility launcher removes that redundant nested copy for flat JSONL rows, and conversion escapes Unicode line separators. This keeps large Wikipedia indexes readable with the pinned PyArrow version and prevents valid article text from being split into malformed JSONL rows.
 
 ## GraphRAG Zero
 

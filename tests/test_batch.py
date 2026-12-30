@@ -5,6 +5,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
@@ -67,7 +68,7 @@ class BatchTests(unittest.TestCase):
             process = Mock()
             process.wait.side_effect = [subprocess.TimeoutExpired("trainer", 0), 0]
             config = TrainingConfig(working_directory=directory, output_prefix="artifacts/adapter")
-            with patch("wikitron.training.subprocess.Popen", return_value=process) as popen:
+            with patch("wikitron.training.resolve_model_input", return_value=SimpleNamespace(path=Path("model.gguf"))), patch("wikitron.training.subprocess.Popen", return_value=process) as popen:
                 result = train_with_deadline(
                     config, deadline=time.time() + 1, resume=True,
                     log_path=Path(directory) / "trainer.log",

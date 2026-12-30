@@ -40,7 +40,7 @@ Options:
   --validator-reasoning EFFORT   Non-interactive reasoning_effort value
   -h, --help                     Show this help
 
-GraphRAG indexing requires GRAPHRAG_API_KEY (or an api_base configured in rag/<size>/settings.yaml).
+GraphRAG uses the validator OpenAI client by default; set [rag] use_validator = false for a separate endpoint.
 EOF
 }
 
@@ -159,5 +159,9 @@ if [[ "$SKIP_RAG" -eq 0 ]]; then
   [[ -z "$RAG_ARTICLES" ]] || args+=(--articles "$RAG_ARTICLES")
   [[ "$SKIP_INDEX" -eq 0 ]] || args+=(--skip-index)
   [[ "$SKIP_DOWNLOAD" -eq 0 ]] || args+=(--skip-download)
-  pyenv exec python -m wikitron "${args[@]}"
+  config_args=()
+  if [[ -f "$ROOT/config.toml" ]]; then
+    config_args=(--config "$ROOT/config.toml")
+  fi
+  pyenv exec python -m wikitron "${config_args[@]}" "${args[@]}"
 fi

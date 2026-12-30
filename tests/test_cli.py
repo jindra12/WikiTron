@@ -46,12 +46,27 @@ class CliTests(unittest.TestCase):
 
     def test_init_rag_command(self):
         result = {"workspace": Path("rag/medium"), "articles": 2, "downloaded": 0, "converted": True, "indexed": False}
-        with patch("wikitron.cli.initialize_rag", return_value=result) as initialize:
-            self.assertEqual(main(["init-rag", "--size", "medium", "--articles", "2", "--skip-index"]), 0)
-        config = initialize.call_args.args[0]
-        self.assertEqual(config.size, "medium")
-        self.assertEqual(config.articles, 2)
-        self.assertTrue(initialize.call_args.kwargs["skip_index"])
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.toml"
+            config_path.write_text(
+                "[verifier]\n"
+                "url = \"http://127.0.0.1:10110/v1\"\n"
+                "model = \"chonk\"\n"
+                "api_key_env = \"WIKITRON_VALIDATOR_API_KEY\"\n",
+                encoding="utf-8",
+            )
+            with patch("wikitron.cli.initialize_rag", return_value=result) as initialize:
+                self.assertEqual(main([
+                    "--config", str(config_path), "init-rag", "--size", "medium",
+                    "--articles", "2", "--skip-index",
+                ]), 0)
+            config = initialize.call_args.args[0]
+            self.assertEqual(config.size, "medium")
+            self.assertEqual(config.articles, 2)
+            self.assertEqual(config.api_base, "http://127.0.0.1:10110/v1")
+            self.assertEqual(config.model, "chonk")
+            self.assertEqual(config.api_key_env, "WIKITRON_VALIDATOR_API_KEY")
+            self.assertTrue(initialize.call_args.kwargs["skip_index"])
 
     def test_train_command_accepts_input_model(self):
         with patch("wikitron.cli.train", return_value=Path("adapter.lora.gguf")) as trainer:

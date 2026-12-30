@@ -21,7 +21,9 @@ from .capabilities import (
 from .clients import ChatClient, HttpRetriever, RagChatClient, complete_batch, validator_messages
 from .config import MainTrainingConfig, TrainingConfig
 from .data import chat_example, write_jsonl
+from .model_input import is_huggingface_repo
 from .pipeline import extract_json_object
+from .speed import complete_with_speed, ensure_speed_columns
 from .training import adapter_path, checkpoint_exists, train, train_with_deadline
 
 def build_question_generation_prompt(
@@ -293,6 +295,7 @@ class MainTrainingStore:
             );
             """
         )
+        ensure_speed_columns(self.connection, "main_training_results")
         self.connection.commit()
         return self
 
@@ -385,6 +388,7 @@ class MainTrainingStore:
         example: Mapping[str, str],
         answer: str,
         verdict: Mapping[str, Any],
+        speed: Mapping[str, Any] | None = None,
     ) -> None:
         assert self.connection is not None
         self.connection.execute(
@@ -408,6 +412,19 @@ class MainTrainingStore:
                 json.dumps(verdict.get("sources", []), ensure_ascii=False),
             ),
         )
+        if speed is not None:
+            self.connection.execute(
+                """
+                UPDATE main_training_results SET baseline_duration_seconds = ?,
+                    baseline_completion_tokens = ? WHERE run_id = ? AND prompt_index = ?
+                """,
+                (
+                    speed.get("baseline_duration_seconds"),
+                    speed.get("baseline_completion_tokens"),
+                    run_id,
+                    index,
+                ),
+            )
         self.connection.commit()
 
     def add_candidate_result(
@@ -417,6 +434,7 @@ class MainTrainingStore:
         answer: str,
         verdict: Mapping[str, Any],
         rag_evidence: Sequence[Any],
+        speed: Mapping[str, Any] | None = None,
     ) -> None:
         assert self.connection is not None
         self.connection.execute(
@@ -435,6 +453,21 @@ class MainTrainingStore:
                 index,
             ),
         )
+        if speed is not None:
+            self.connection.execute(
+                """
+                UPDATE main_training_results SET candidate_duration_seconds = ?,
+                    candidate_completion_tokens = ?, candidate_retrieval_seconds = ?
+                WHERE run_id = ? AND prompt_index = ?
+                """,
+                (
+                    speed.get("candidate_duration_seconds"),
+                    speed.get("candidate_completion_tokens"),
+                    speed.get("candidate_retrieval_seconds"),
+                    run_id,
+                    index,
+                ),
+            )
         self.connection.commit()
 
     def finish_run(
@@ -536,6 +569,8 @@ def run_main_training(
             path = Path(value)
             if not path.is_absolute():
                 path = Path(__file__).resolve().parent.parent / path
+            if label == "GGUF checkpoint" and is_huggingface_repo(value):
+                continue
             if not path.exists():
                 raise ValueError(f"{label} not found: {path}; use --skip-training to evaluate only")
     policy = agents_policy or load_agents_policy(config.agents_policy_path)
@@ -634,14 +669,18 @@ def run_main_training(
                     if expired():
                         return pause("generate", "window ended during baseline answers")
                     seen.add(item["prompt"])
-                    baseline_answer = baseline_client.complete(
-                        [{"role": "user", "content": item["prompt"]}]
+                    baseline_answer, baseline_speed = complete_with_speed(
+                        baseline_client,
+                        [{"role": "user", "content": item["prompt"]}],
+                        prefix="baseline",
                     )
                     if not baseline_answer.strip():
                         raise ValueError("baseline model returned an empty answer")
                     verdict = grade_answer(validator_client, item, baseline_answer, run="baseline")
                     index = len(examples)
-                    store.add_baseline_result(run_id, index, item, baseline_answer, verdict)
+                    store.add_baseline_result(
+                        run_id, index, item, baseline_answer, verdict, speed=baseline_speed
+                    )
                     examples.append({**item, "baseline_answer": baseline_answer, "baseline_verdict": verdict})
                     if expired():
                         return pause("generate", "window ended during baseline grading")
@@ -655,11 +694,18 @@ def run_main_training(
                     continue
                 if expired():
                     return pause("answer", "window ended before AGENTS/RAG answers")
-                rag_answer = rag_trainee.complete([{"role": "user", "content": item["prompt"]}])
+                rag_answer, candidate_speed = complete_with_speed(
+                    rag_trainee,
+                    [{"role": "user", "content": item["prompt"]}],
+                    prefix="candidate",
+                )
                 if not rag_answer.strip():
                     raise ValueError("AGENTS/RAG model returned an empty answer")
                 verdict = grade_answer(validator_client, item, rag_answer, run="candidate")
-                store.add_candidate_result(run_id, index, rag_answer, verdict, rag_trainee.last_evidence)
+                store.add_candidate_result(
+                    run_id, index, rag_answer, verdict, rag_trainee.last_evidence,
+                    speed=candidate_speed,
+                )
                 examples[index]["candidate_answer"] = rag_answer
                 examples[index]["candidate_verdict"] = verdict
                 if expired():

@@ -77,6 +77,27 @@ class PublishTests(unittest.TestCase):
             root = Path(directory)
             database = root / "results.sqlite3"
             run_id = self._database(database, agents_policy="Stored AGENTS policy")
+            with sqlite3.connect(database) as connection:
+                regression_id = connection.execute(
+                    "SELECT regression_run_id FROM main_training_runs WHERE id = ?", (run_id,)
+                ).fetchone()[0]
+                connection.execute(
+                    """
+                    UPDATE main_training_results SET baseline_duration_seconds = 2,
+                        baseline_completion_tokens = 20, candidate_duration_seconds = 4,
+                        candidate_completion_tokens = 40, candidate_retrieval_seconds = 1
+                    WHERE run_id = ?
+                    """,
+                    (run_id,),
+                )
+                connection.execute(
+                    """
+                    UPDATE capability_results SET candidate_duration_seconds = 3,
+                        candidate_completion_tokens = 30, candidate_retrieval_seconds = 0.5
+                    WHERE run_id = ?
+                    """,
+                    (regression_id,),
+                )
             adapter = root / "adapter.lora.gguf"
             adapter.write_bytes(b"adapter")
             workspace = self._workspace(root)
@@ -95,7 +116,7 @@ class PublishTests(unittest.TestCase):
             for name in (
                 "README.md", "LICENSE", ".gitattributes", "AGENTS.md", "evaluation.json",
                 "data/train.jsonl", "data/test.jsonl", "data/regression.jsonl",
-                "prompts/training.md", "prompts/testing.md", "rag/install.py", "rag/manifest.json",
+                "prompts/training.md", "prompts/testing.md", "rag/install.py", "rag/graphrag_compat.py", "rag/manifest.json",
             ):
                 self.assertTrue((package / name).is_file(), name)
             self.assertEqual((package / adapter.name).read_bytes(), b"adapter")
@@ -113,6 +134,10 @@ class PublishTests(unittest.TestCase):
             manifest = json.loads((package / "package-manifest.json").read_text())
             self.assertEqual(manifest["model_name"], "jindra12/Custom-WikiTron")
             self.assertEqual(manifest["input_model"], "models/custom.gguf")
+            self.assertIn("Speed measurements", card)
+            self.assertEqual(manifest["speed"]["baseline"]["mean_seconds_per_prompt"], 2.0)
+            self.assertEqual(manifest["speed"]["agents_rag"]["tokens_per_second"], 10.0)
+            self.assertEqual(manifest["speed"]["lora"]["tokens_per_second"], 10.0)
             training = json.loads((package / "data/train.jsonl").read_text().splitlines()[0])
             self.assertIn("Previous answer", training["messages"][1]["content"])
             self.assertEqual(training["messages"][-1]["content"], "candidate answer")

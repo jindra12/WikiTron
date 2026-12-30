@@ -53,7 +53,7 @@ def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) ->
                         text = _child_text(revision, "text")
                         if title and text:
                             row = {"id": page_id or title, "title": title, "text": text}
-                            output.write(json.dumps(row, ensure_ascii=False) + "\n")
+                            output.write(json.dumps(row, ensure_ascii=True) + "\n")
                             count += 1
                         element.clear()
                         if max_articles and count >= max_articles:
@@ -67,6 +67,35 @@ def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) ->
         partial.unlink(missing_ok=True)
         raise RuntimeError("the selected Wikipedia dump contains no articles")
     partial.replace(output_path)
+    return count
+
+
+def _normalize_jsonl(source: Path, destination: Path) -> int:
+    """Copy JSONL with ASCII escapes so GraphRAG does not split Unicode separators."""
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    partial = destination.with_name(destination.name + ".part")
+    count = 0
+    try:
+        with source.open(encoding="utf-8") as input_file, partial.open("w", encoding="utf-8") as output:
+            for line_number, line in enumerate(input_file, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"invalid JSONL at {source}:{line_number}") from exc
+                if not isinstance(row, dict):
+                    raise ValueError(f"JSONL row is not an object at {source}:{line_number}")
+                output.write(json.dumps(row, ensure_ascii=True) + "\n")
+                count += 1
+    except (OSError, UnicodeError, ValueError) as exc:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(f"could not normalize JSONL input: {exc}") from exc
+    if not count:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError("the included JSONL file contains no documents")
+    partial.replace(destination)
     return count
 
 
@@ -161,7 +190,11 @@ def configure_settings(path: Path, config: dict) -> None:
 
 
 def _run_graphrag(workspace: Path, config: dict, command: str) -> None:
-    arguments = [sys.executable, "-m", "graphrag", command, "--root", str(workspace)]
+    compatibility = Path(__file__).with_name("graphrag_compat.py")
+    if compatibility.exists():
+        arguments = [sys.executable, str(compatibility), command, "--root", str(workspace)]
+    else:
+        arguments = [sys.executable, "-m", "graphrag", command, "--root", str(workspace)]
     if command == "init":
         arguments.extend(["--model", config["model"], "--embedding", config["embedding_model"]])
     else:
@@ -186,9 +219,7 @@ def main(argv: list[str] | None = None) -> int:
         if not source.is_file():
             raise RuntimeError(f"included RAG file is missing: {source}")
         if source.name.endswith(".jsonl"):
-            input_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, input_path)
-            articles = manifest.get("articles", 0)
+            articles = _normalize_jsonl(source, input_path)
         elif source.name.endswith(".bz2"):
             articles = convert_dump([source], input_path, manifest.get("articles", 0))
         else:

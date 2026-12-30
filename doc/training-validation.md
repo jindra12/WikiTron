@@ -21,9 +21,11 @@ Topic lists for the regression and generated sets are configurable and can be ex
 3. A second, evaluator model grades correctness and RAG behavior. In adaptive mode, it identifies the tested model's strong and weak areas and selects additional topics and questions accordingly.
 4. Train the LoRA on the large training set, then compare base and LoRA on the final validation set using identical prompts and generation settings.
 
-The input GGUF checkpoint is configurable through `training.model_path` or `--input-model` on `train`, `run`, `main-train`, `batch`, and saved schedules, so a different compatible checkpoint can be trained without changing the workflow.
+The input GGUF checkpoint is configurable through `training.model_path` or `--input-model` on `train`, `run`, `main-train`, `batch`, and saved schedules, so a different compatible checkpoint can be trained without changing the workflow. The value can be a local GGUF path or a Hugging Face `namespace/repo` ID. Hugging Face inputs use the `hf download` CLI and are cached under `models/` by default; `--model-file`, `--model-revision`, and `--model-output-dir` select the file, revision, and cache. Before training, WikiTron checks the GGUF header and runs a bounded `Hello world` generation with `llama-cli`. Use `prepare-model` to perform that preflight independently, or `--skip-model-validation` to defer it.
 
 The main `main-train` workflow treats the validator only as an OpenAI-compatible chat-completions endpoint. WikiTron sends ordinary chat requests and does not implement or assume a particular validator search provider or tool schema. The validator deployment should provide web search and Wikipedia RAG capabilities for dataset generation and grading; these are documentation requirements, not code dependencies. Its system prompt requires online verification from a reputable source (preferably Wikipedia-like), forbids unverified test questions, and requires the validator to stop when internet access is unavailable. The validator's initial connection check remains a separate exact-`Hello` test.
+
+GraphRAG uses that same validator OpenAI client by default. `[rag] use_validator = true` copies the verifier URL, model, and API-key environment variable into the GraphRAG configuration; the key remains in the ignored repository `.env`. Set `embedding_model` to an embedding model available at the validator endpoint (`oracle-embedding` on this box). To use a separate RAG endpoint instead, set `use_validator = false` and configure `api_base`, `model`, and `api_key_env`. Run the intended installer with non-interactive validator options, for example `./install.sh --rag-size large --validator-url http://127.0.0.1:10110/v1 --validator-model chonk --validator-reasoning low`. The installer passes `config.toml` to `init-rag`; direct CLI use should likewise include `--config config.toml` before the subcommand.
 
 The workflow is: the validator generates questions; the original trainee answers; the validator grades the baseline; the original trainee answers with AGENTS and Wikipedia RAG; the validator grades those answers; and, only if the AGENTS/RAG mean improves by at least 2.5 baseline population standard deviations, WikiTron trains LoRA on revision examples containing the baseline answer and the AGENTS/RAG answer. The 64-script regression runs after the optional training step.
 
@@ -88,7 +90,7 @@ For another AA benchmark test, use `--benchmark aa --aa-command 'python /path/to
 
 ## Hugging Face publication
 
-A run is publishable only after both the improvement and capability non-regression gates pass. Publishing uses the Hugging Face Hub CLI (`hf`), so users must install it and authenticate before uploading:
+A run is publishable only after both the improvement and capability non-regression gates pass. Publishing uses the Hugging Face Hub CLI (`hf`). From inside the WikiTron repository folder, users must install it and authenticate before uploading:
 
 ```bash
 python -m pip install -U "huggingface_hub"
@@ -110,3 +112,5 @@ python -m wikitron publish \
 ```
 
 Replace the example run ID, repository name, adapter path, base model, trained model name, and input checkpoint with the values from the passed run. Use `--rag-file` to include a JSONL or XML.bz2 RAG source directly, `--dry-run` to stage without uploading, and `--private` for a private repository. The package includes the adapter, exact RAG installer and manifest, training/testing prompts and data, baseline and candidate evaluation results, regression results, pre-publish benchmark results and graphs, `AGENTS.md`, model card, license, and LFS attributes. The chosen model name and input checkpoint are recorded in the model card and package manifest. The package uses the AGENTS policy snapshot stored with the run. The base checkpoint and credentials are not included.
+
+Hugging Face publication includes speed measurements for three phases: the first baseline test, the AGENTS/RAG test, and the LoRA regression test. WikiTron records wall-clock duration around each model completion and API completion-token usage when available. The model card, `evaluation.json`, and `package-manifest.json` contain prompt counts, mean and median seconds per prompt, and tokens/second. AGENTS/RAG and LoRA durations include retrieval time, with retrieval-only means stored separately. Older runs without timing columns are published with `not_measured` phases.

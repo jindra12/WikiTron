@@ -1,13 +1,16 @@
 import bz2
 import json
 import tempfile
+import os
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from wikitron.config import RagConfig
-from wikitron.rag import configure_settings, convert_dump, initialize_rag
+from wikitron.graphrag_compat import _drop_flat_raw_data
+from wikitron.rag import _run_graphrag, configure_settings, convert_dump, initialize_rag
 
 
 XML = """<mediawiki>
@@ -30,6 +33,26 @@ class RagTests(unittest.TestCase):
             self.assertEqual(convert_dump([dump], output, max_articles=1), 1)
             rows = [json.loads(line) for line in output.read_text().splitlines()]
             self.assertEqual(rows, [{"id": "1", "title": "Alpha", "text": "Alpha fact text."}])
+
+    def test_convert_dump_escapes_unicode_line_separators(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dump = Path(directory) / "wikipedia.xml.bz2"
+            with bz2.open(dump, "wt", encoding="utf-8") as stream:
+                stream.write(XML.replace("Alpha fact text.", "Alpha" + chr(0x85) + "fact" + chr(0x2028) + "text."))
+            output = Path(directory) / "input" / "wikipedia.jsonl"
+            self.assertEqual(convert_dump([dump], output), 2)
+            text = output.read_text(encoding="utf-8")
+            self.assertIn("\\u0085", text)
+            self.assertIn("\\u2028", text)
+            self.assertEqual(len(text.splitlines()), 2)
+            self.assertEqual(json.loads(text.splitlines()[0])["text"], "Alpha" + chr(0x85) + "fact" + chr(0x2028) + "text.")
+
+    def test_flat_graphrag_documents_do_not_keep_nested_raw_data(self):
+        flat = SimpleNamespace(raw_data={"id": "1", "title": "Alpha", "text": "fact"})
+        extra = SimpleNamespace(raw_data={"id": "2", "title": "Beta", "text": "fact", "extra": "kept"})
+        _drop_flat_raw_data([flat, extra])
+        self.assertIsNone(flat.raw_data)
+        self.assertEqual(extra.raw_data["extra"], "kept")
 
     def test_initialize_rag_reuses_existing_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -69,6 +92,16 @@ class RagTests(unittest.TestCase):
                 self.assertTrue(third["indexed"])
                 self.assertEqual(third["articles"], 2)
                 self.assertEqual(run.call_count, 3)
+
+    def test_graphrag_receives_validator_key(self):
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "wikitron.rag.read_env_file", return_value={"TEST_VALIDATOR_KEY": "secret"}
+        ), patch("wikitron.rag.run_command") as run, patch.dict(os.environ, {}, clear=False):
+            workspace = Path(directory)
+            _run_graphrag(workspace, RagConfig(api_key_env="TEST_VALIDATOR_KEY"), "index")
+            self.assertEqual(os.environ["GRAPHRAG_API_KEY"], "secret")
+            self.assertIn("GRAPHRAG_API_KEY=secret", (workspace / ".env").read_text())
+            self.assertEqual(run.call_args.kwargs["env"]["GRAPHRAG_API_KEY"], "secret")
 
     def test_configure_settings(self):
         settings = """completion_models:

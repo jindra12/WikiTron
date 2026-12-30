@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .config import TrainingConfig
+from .model_input import resolve_model_input
 from .resources import CommandError, run_command
 
 
@@ -61,10 +62,28 @@ def checkpoint_exists(config: TrainingConfig) -> bool:
     return Path(f"{output}.state").is_file() and Path(f"{output}.lora.gguf").is_file()
 
 
+def _prepare_config(config: TrainingConfig) -> TrainingConfig:
+    """Resolve and validate the input before constructing the trainer command."""
+
+    config.validate()
+    result = resolve_model_input(
+        config.model_path,
+        model_file=config.model_file,
+        revision=config.model_revision,
+        output_root=config.model_output_dir,
+        inference_binary=config.inference_binary,
+        resources=config.resources,
+        validate=not config.skip_model_validation,
+        download_timeout_seconds=config.resources.timeout_seconds,
+        validation_timeout_seconds=min(300.0, config.resources.timeout_seconds),
+    )
+    return replace(config, model_path=str(result.path))
+
+
 def train(config: TrainingConfig) -> Path:
     """Run training with bounded time and return the expected adapter path."""
 
-    config.validate()
+    config = _prepare_config(config)
     output = Path(config.output_prefix)
     if not output.is_absolute():
         output = Path(config.working_directory) / output
@@ -96,7 +115,7 @@ def train_with_deadline(
 ) -> TrainingRunResult:
     """Run the trainer, sending SIGTERM at the deadline so it can save a resume state."""
 
-    config.validate()
+    config = _prepare_config(config)
     output = Path(config.output_prefix)
     if not output.is_absolute():
         output = Path(config.working_directory) / output

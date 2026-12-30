@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 from urllib.error import HTTPError, URLError
@@ -85,6 +86,8 @@ class ChatClient:
 
     def __init__(self, config: ClientConfig):
         self.config = config
+        self.last_duration_seconds: float | None = None
+        self.last_completion_tokens: int | None = None
 
     def complete(
         self,
@@ -110,11 +113,20 @@ class ChatClient:
                 api_key = read_env_file(env_path).get(self.config.api_key_env, "")
         if self.config.reasoning_effort:
             payload["reasoning_effort"] = self.config.reasoning_effort
+        started = time.perf_counter()
         response = post_json(
             _chat_completions_url(self.config.url),
             payload,
             api_key=api_key,
             timeout_seconds=self.config.timeout_seconds,
+        )
+        self.last_duration_seconds = time.perf_counter() - started
+        usage = response.get("usage") if isinstance(response, Mapping) else None
+        completion_tokens = usage.get("completion_tokens") if isinstance(usage, Mapping) else None
+        self.last_completion_tokens = (
+            int(completion_tokens)
+            if isinstance(completion_tokens, (int, float)) and not isinstance(completion_tokens, bool)
+            else None
         )
         try:
             content = response["choices"][0]["message"]["content"]
@@ -168,15 +180,18 @@ class HttpRetriever:
 
     def __init__(self, config: RetrieverConfig):
         self.config = config
+        self.last_duration_seconds: float | None = None
 
     def search(self, query: str, *, limit: int = 5) -> list[Any]:
         if not query.strip() or limit <= 0:
             raise ValueError("query and limit must be positive")
+        started = time.perf_counter()
         response = post_json(
             self.config.url,
             {"query": query, "limit": limit},
             timeout_seconds=self.config.timeout_seconds,
         )
+        self.last_duration_seconds = time.perf_counter() - started
         results = response.get("results") if isinstance(response, Mapping) else response
         if not isinstance(results, list):
             raise ClientError("retriever response must be a list or contain results")
@@ -201,6 +216,7 @@ class RagChatClient:
         self.retrieval_limit = retrieval_limit
         self.last_evidence: list[Any] = []
         self.last_query = ""
+        self.last_retrieval_duration_seconds: float | None = None
 
     def complete(
         self,
@@ -221,7 +237,9 @@ class RagChatClient:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("RAG answering requires a non-empty user prompt")
         self.last_query = query
+        retrieval_started = time.perf_counter()
         self.last_evidence = self.retriever.search(query, limit=self.retrieval_limit)
+        self.last_retrieval_duration_seconds = time.perf_counter() - retrieval_started
         if self.policy and not any(
             isinstance(message, Mapping)
             and message.get("role") == "system"

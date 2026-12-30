@@ -226,6 +226,7 @@ def _run_simple_pipeline(
     input_model: str | None,
     no_retriever: bool,
     data_dir: Path,
+    training_config: TrainingConfig | None = None,
 ) -> dict[str, Any]:
     stages = state["stages"]
     if _expired(deadline):
@@ -242,7 +243,7 @@ def _run_simple_pipeline(
         return _pause(state, output_dir, "train", {"reason": "window ended before training"})
     if stages["train"] != "completed":
         _stage(state, output_dir, "train", "running")
-        training = settings.training
+        training = training_config or settings.training
         if input_model:
             training = replace(training, model_path=input_model)
         training = replace(training, data_path=str(data_dir / "train.jsonl"))
@@ -431,6 +432,7 @@ def run_batch(
             return _run_simple_pipeline(
                 settings, state, output, end_at, input_model=input_model,
                 no_retriever=no_retriever, data_dir=_resolve(data_dir),
+                training_config=training_config,
             )
         return _run_main_pipeline(
             settings, state, output, end_at,

@@ -16,6 +16,7 @@ from .clients import VALIDATOR_SYSTEM_PROMPT
 from .config import RagConfig
 from .data import chat_example, write_jsonl
 from .main_training import training_example
+from .speed import collect_speed
 
 REPO_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 LICENSE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
@@ -214,6 +215,28 @@ def _export_data(
     )
 
 
+def _speed_card(speed: Mapping[str, Any]) -> str:
+    lines = [
+        "## Speed measurements", "",
+        "Wall-clock time around each model completion. Tokens/second uses API token usage when available.",
+        "AGENTS/RAG and LoRA timings include Wikipedia retrieval; retrieval-only means are in `evaluation.json`.",
+        "", "| Phase | Prompts | Mean seconds/prompt | Tokens/second |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for key, label in (("baseline", "Baseline test"), ("agents_rag", "AGENTS/RAG test"), ("lora", "LoRA test")):
+        phase = speed.get(key, {})
+        if phase.get("status") == "measured":
+            tokens = phase.get("tokens_per_second")
+            token_text = f"{tokens:.2f}" if isinstance(tokens, (int, float)) else "not reported"
+            lines.append(
+                f"| {label} | {phase['prompts']} | {phase['mean_seconds_per_prompt']:.3f} | {token_text} |"
+            )
+        else:
+            lines.append(f"| {label} | 0 | n/a | n/a |")
+    lines.extend(["", "Machine-readable measurements are included in `evaluation.json` and `package-manifest.json`.", ""])
+    return "\n".join(lines)
+
+
 def _model_card(
     repo_id: str,
     run: Mapping[str, Any],
@@ -223,6 +246,7 @@ def _model_card(
     base_model: str,
     model_name: str,
     input_model: str,
+    speed: Mapping[str, Any],
 ) -> str:
     metadata = [
         "---", "language:", "  - en", "tags:", "  - gguf", "  - lora", "  - rag",
@@ -239,6 +263,7 @@ def _model_card(
         "          - name: AGENTS/RAG mean correctness", "            type: candidate_mean",
         f"            value: {run['candidate_mean']}", "---", "",
     ])
+    speed_section = _speed_card(speed)
     return "\n".join(metadata) + f"""# {model_name}
 
 Hugging Face repository: `{repo_id}`.
@@ -261,6 +286,7 @@ minimum was {regression['threshold']:.2f}; its candidate mean was {regression['c
 versus baseline {regression['baseline_mean']:.2f}. Full per-prompt results are in
 `data/test.jsonl` and `data/regression.jsonl`, and summary metrics are in `evaluation.json`.
 
+{speed_section}
 ## Training and testing data
 
 - `data/train.jsonl` contains the exact revision prompts and assistant answers used for LoRA training.
@@ -369,6 +395,7 @@ def build_package(
     included = _resolve(rag_file) if rag_file is not None else None
     rag_manifest, workspace, included = _rag_manifest(rag_config, workspace, included)
     run, results, regression, regression_results = _load_passed_run(database, run_id)
+    speed = collect_speed(results, regression_results)
     model_name = model_name or run["candidate_model"]
     input_model = input_model or run["baseline_model"]
     if not model_name.strip() or not input_model.strip():
@@ -423,6 +450,7 @@ def build_package(
     rag_dir = package_dir / "rag"
     rag_dir.mkdir()
     shutil.copy2(Path(__file__).with_name("rag_installer.py"), rag_dir / "install.py")
+    shutil.copy2(Path(__file__).with_name("graphrag_compat.py"), rag_dir / "graphrag_compat.py")
     (rag_dir / "install.py").chmod(0o755)
     _write_json(rag_dir / "manifest.json", rag_manifest)
     (rag_dir / "requirements.txt").write_text(
@@ -466,6 +494,7 @@ def build_package(
             "threshold": regression["threshold"], "passed": True,
         },
         "criteria": {"improvement": True, "non_regression": True},
+        "speed": speed,
     }
     _write_json(package_dir / "evaluation.json", evaluation)
     (package_dir / ".gitattributes").write_text(
@@ -476,7 +505,7 @@ def build_package(
     _write_license(package_dir, license_id)
     (package_dir / "README.md").write_text(
         _model_card(
-            repo_id, run, regression, adapter.name, license_id, base_model, model_name, input_model
+            repo_id, run, regression, adapter.name, license_id, base_model, model_name, input_model, speed
         ), encoding="utf-8"
     )
     _write_json(package_dir / "package-manifest.json", {
@@ -484,6 +513,7 @@ def build_package(
         "run_id": run["id"], "model_name": model_name, "input_model": input_model,
         "adapter": {"file": adapter.name, "sha256": _sha256(adapter)},
         "rag": rag_manifest,
+        "speed": speed,
     })
     return {"package_dir": package_dir, "repo_id": repo_id, "run_id": run["id"]}
 

@@ -285,10 +285,17 @@ def _schedule_options(settings: Settings, record: Mapping[str, Any]) -> dict[str
     main_config = replace(settings.main_training, **overrides)
     training_config = None
     if not options.get("skip_training", False):
-        training_config = replace(
-            settings.training,
-            model_path=options.get("input_model") or settings.training.model_path,
-        )
+        training_overrides = {
+            key: options[key]
+            for key in (
+                "model_file", "model_revision", "model_output_dir",
+                "inference_binary", "skip_model_validation",
+            )
+            if key in options
+        }
+        if options.get("input_model"):
+            training_overrides["model_path"] = options["input_model"]
+        training_config = replace(settings.training, **training_overrides)
     return {
         "main_config": main_config,
         "training_config": training_config,

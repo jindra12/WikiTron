@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from wikitron.config import TrainingConfig
@@ -28,7 +29,7 @@ class TrainingTests(unittest.TestCase):
     def test_train_runs_in_working_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             config = TrainingConfig(working_directory=directory, output_prefix="artifacts/adapter")
-            with patch("wikitron.training.run_command") as mocked:
+            with patch("wikitron.training.resolve_model_input", return_value=SimpleNamespace(path=Path("model.gguf"))), patch("wikitron.training.run_command") as mocked:
                 result = train(config)
                 self.assertEqual(result, Path("artifacts/adapter.lora.gguf"))
                 self.assertEqual(mocked.call_args.kwargs["cwd"], directory)

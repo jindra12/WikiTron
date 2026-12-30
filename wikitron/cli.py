@@ -17,6 +17,7 @@ from .clients import ChatClient, ClientError, HttpRetriever
 from .config import RAG_BUNDLE_SIZES, Settings, load_config
 from .main_training import run_main_training
 from .data import read_jsonl, write_jsonl
+from .model_input import resolve_model_input
 from .pipeline import evaluate_dataset, generate_datasets
 from .publish import publish_package
 from .rag import RagError, initialize_rag
@@ -35,9 +36,18 @@ from .training import adapter_path, train
 from .verifiers import ChatVerifier, CommandVerifier
 
 
+def _add_model_options(parser: argparse.ArgumentParser, *, input_required: bool = False) -> None:
+    parser.add_argument("--input-model", required=input_required, help="local GGUF path or Hugging Face namespace/repo")
+    parser.add_argument("--model-file", help="GGUF filename within a Hugging Face repo")
+    parser.add_argument("--model-revision", help="Hugging Face revision, branch, tag, or commit")
+    parser.add_argument("--model-output-dir", help="download/cache directory for Hugging Face inputs")
+    parser.add_argument("--inference-binary", help="llama-cli binary used for Hello world validation")
+    parser.add_argument("--skip-model-validation", action="store_true", help="skip the GGUF Hello world check")
+
+
 def _add_pipeline_options(parser: argparse.ArgumentParser, *, schedule: bool = False) -> None:
     parser.add_argument("--pipeline", choices=("run", "main-train"), default="run")
-    parser.add_argument("--input-model", help="GGUF checkpoint to train from")
+    _add_model_options(parser)
     parser.add_argument("--no-retriever", action="store_true")
     parser.add_argument("--data-dir", default="data", help="generated dataset directory")
     parser.add_argument("--questions", type=int, help="number of validator questions")
@@ -67,8 +77,11 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument("--output-dir", default="data")
 
     train_parser = commands.add_parser("train", help="train a GGUF LoRA adapter")
-    train_parser.add_argument("--input-model", help="GGUF checkpoint to train from")
+    _add_model_options(train_parser)
     train_parser.set_defaults(command="train")
+
+    prepare_model = commands.add_parser("prepare-model", help="download/locate and validate a GGUF input")
+    _add_model_options(prepare_model, input_required=True)
 
     evaluate = commands.add_parser("evaluate", help="evaluate an existing JSONL dataset")
     evaluate.add_argument("--input", required=True)
@@ -79,7 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--output-dir", default="data")
     run.add_argument("--evaluation-output", default="artifacts/evaluation.json")
     run.add_argument("--no-retriever", action="store_true")
-    run.add_argument("--input-model", help="GGUF checkpoint to train from")
+    _add_model_options(run)
 
     init_rag = commands.add_parser("init-rag", help="download Wikipedia and initialize GraphRAG")
     init_rag.add_argument("--size", choices=RAG_BUNDLE_SIZES)
@@ -109,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
     main_train.add_argument("--batch-size", type=int, help="validator generation batch size")
     main_train.add_argument("--database", help="SQLite results path")
     main_train.add_argument("--output-dir", help="generated dataset directory")
-    main_train.add_argument("--input-model", help="GGUF checkpoint to train from")
+    _add_model_options(main_train)
     main_train.add_argument(
         "--skip-training", action="store_true", help="evaluate models without running the LoRA trainer"
     )
@@ -117,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
         "prepublish", help="run AA benchmarks and generate comparison graphs"
     )
     prepublish_parser.add_argument("--model-name", required=True, help="name of the trained model")
-    prepublish_parser.add_argument("--input-model", help="GGUF checkpoint used for training")
+    _add_model_options(prepublish_parser)
     prepublish_parser.add_argument("--output-dir", default="artifacts/prepublish")
     prepublish_parser.add_argument(
         "--benchmark", dest="benchmarks", action="append", choices=("aa-omniscience", "aa"),
@@ -143,7 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
     publish_parser.add_argument("--rag-file", help="include a .jsonl or .xml.bz2 RAG file directly")
     publish_parser.add_argument("--base-model", help="optional Hugging Face base model repo ID")
     publish_parser.add_argument("--model-name", help="trained model name; default: run candidate model")
-    publish_parser.add_argument("--input-model", help="GGUF checkpoint used for training")
+    _add_model_options(publish_parser)
     publish_parser.add_argument("--benchmark-dir", help="directory containing prepublish results and graphs")
     publish_parser.add_argument("--license", default="mit", help="model-card license identifier")
     publish_parser.add_argument("--private", action="store_true", help="create a private Hub repository")
@@ -179,9 +192,10 @@ def build_parser() -> argparse.ArgumentParser:
     schedule_update.add_argument("--disable", dest="enabled", action="store_const", const=False)
     schedule_update.set_defaults(
         kind=None, every=None, at=None, duration=None, timezone=None, pipeline=None,
-        input_model=None, no_retriever=None, data_dir=None, questions=None,
-        batch_size=None, database=None, main_output_dir=None, skip_training=None,
-        batch_output_dir=None,
+        input_model=None, model_file=None, model_revision=None, model_output_dir=None,
+        inference_binary=None, skip_model_validation=None, no_retriever=None,
+        data_dir=None, questions=None, batch_size=None, database=None,
+        main_output_dir=None, skip_training=None, batch_output_dir=None,
     )
     schedule_remove = schedule_commands.add_parser("remove", help="remove a saved schedule")
     schedule_remove.add_argument("--id", required=True)
@@ -215,6 +229,26 @@ def make_verifier(settings: Settings):
     return ChatVerifier(validator)
 
 
+def _training_config(
+    settings: Settings, args: argparse.Namespace, *, data_path: str | None = None
+):
+    overrides = {}
+    for name in (
+        "model_file", "model_revision", "model_output_dir", "inference_binary",
+    ):
+        value = getattr(args, name, None)
+        if value is not None:
+            overrides[name] = value
+    input_model = getattr(args, "input_model", None)
+    if input_model is not None:
+        overrides["model_path"] = input_model
+    if getattr(args, "skip_model_validation", False):
+        overrides["skip_model_validation"] = True
+    if data_path is not None:
+        overrides["data_path"] = data_path
+    return replace(settings.training, **overrides)
+
+
 def _batch_configs(settings: Settings, args: argparse.Namespace) -> dict[str, object]:
     overrides = {
         name: value
@@ -227,9 +261,7 @@ def _batch_configs(settings: Settings, args: argparse.Namespace) -> dict[str, ob
         overrides["question_count"] = args.questions
     return {
         "main_config": replace(settings.main_training, **overrides),
-        "training_config": None if args.skip_training else replace(
-            settings.training, model_path=args.input_model or settings.training.model_path
-        ),
+        "training_config": None if args.skip_training else _training_config(settings, args),
         "capability_config": settings.capabilities,
         "input_model": args.input_model,
         "no_retriever": args.no_retriever,
@@ -239,11 +271,15 @@ def _batch_configs(settings: Settings, args: argparse.Namespace) -> dict[str, ob
 
 def _schedule_options(args: argparse.Namespace) -> dict[str, object]:
     options: dict[str, object] = {}
-    for name in ("input_model", "data_dir", "batch_output_dir", "questions", "batch_size", "database", "main_output_dir"):
+    for name in (
+        "input_model", "model_file", "model_revision", "model_output_dir",
+        "inference_binary", "data_dir", "batch_output_dir", "questions",
+        "batch_size", "database", "main_output_dir",
+    ):
         value = getattr(args, name)
         if value is not None:
             options[name] = value
-    for name in ("no_retriever", "skip_training"):
+    for name in ("no_retriever", "skip_training", "skip_model_validation"):
         if getattr(args, name):
             options[name] = True
     return options
@@ -255,6 +291,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = load_config(args.config) if args.config else Settings()
         settings.validate()
+        if args.command == "prepare-model":
+            training = _training_config(settings, args)
+            result = resolve_model_input(
+                training.model_path,
+                model_file=training.model_file,
+                revision=training.model_revision,
+                output_root=training.model_output_dir,
+                inference_binary=training.inference_binary,
+                resources=training.resources,
+                validate=not training.skip_model_validation,
+                download_timeout_seconds=training.resources.timeout_seconds,
+                validation_timeout_seconds=min(300.0, training.resources.timeout_seconds),
+            )
+            print(json.dumps({
+                "path": str(result.path),
+                "source": result.source,
+                "downloaded": result.downloaded,
+                "validation": result.validation,
+            }, ensure_ascii=False, indent=2))
+            return 0
         if args.command == "batch":
             result = run_batch(
                 settings,
@@ -394,9 +450,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 HttpRetriever(settings.retriever),
                 main_config,
                 capability_config=settings.capabilities,
-                training_config=None if args.skip_training else replace(
-                    settings.training, model_path=args.input_model or settings.training.model_path
-                ),
+                training_config=None if args.skip_training else _training_config(settings, args),
             )
             print(
                 f"main training run {result['run_id']}: "
@@ -436,6 +490,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"stored results in {result['database']}")
             return 0 if result["passed"] else 1
         if args.command == "init-rag":
+            rag_config = settings.rag
+            if rag_config.use_validator:
+                rag_config = replace(
+                    rag_config,
+                    api_base=settings.verifier.url,
+                    model=settings.verifier.model,
+                    api_key_env=settings.verifier.api_key_env,
+                )
             overrides = {
                 name: value
                 for name in (
@@ -451,7 +513,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if (value := getattr(args, name)) is not None
             }
             result = initialize_rag(
-                replace(settings.rag, **overrides),
+                replace(rag_config, **overrides),
                 force=args.force,
                 skip_download=args.skip_download,
                 skip_index=args.skip_index,
@@ -472,9 +534,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"wrote {len(examples)} {name} examples to {output_dir / filename}")
             return 0
         if args.command == "train":
-            training_config = replace(
-                settings.training, model_path=args.input_model or settings.training.model_path
-            )
+            training_config = _training_config(settings, args)
             adapter = train(training_config)
             print(f"training finished; expected adapter: {adapter}")
             return 0
@@ -492,10 +552,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             for name, examples in datasets.items():
                 filename = "train.jsonl" if name == "training" else f"{name}.jsonl"
                 write_jsonl(output_dir / filename, examples)
-            training = replace(
-                settings.training,
-                data_path=str(output_dir / "train.jsonl"),
-                model_path=args.input_model or settings.training.model_path,
+            training = _training_config(
+                settings, args, data_path=str(output_dir / "train.jsonl")
             )
             adapter = train(training)
             verifier = make_verifier(settings)

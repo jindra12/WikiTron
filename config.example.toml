@@ -75,14 +75,27 @@ size = "small"
 root = "rag"
 articles = 0
 dump_url = ""
-model = "gpt-4.1"
+# GraphRAG uses [verifier] for its completion API and API key by default.
+use_validator = true
+# The embedding model must be available at the validator endpoint.
 embedding_model = "text-embedding-3-large"
 method = "standard"
+# Optional overrides; CLI --api-base and --model take precedence.
+model = "gpt-4.1"
 api_base = ""
+# Used when use_validator = false; the validator key is used otherwise.
+api_key_env = "GRAPHRAG_API_KEY"
 timeout_seconds = 86400
 
 [training]
+# A local GGUF path or a Hugging Face namespace/repo ID.
 model_path = "models/model.gguf"
+# Optional Hugging Face file/revision and download cache settings.
+model_file = ""
+model_revision = ""
+model_output_dir = "models"
+inference_binary = ""
+skip_model_validation = false
 trainer_path = "vendor/llama-tq/build/bin/llama-finetune"
 data_path = "data/train.jsonl"
 output_prefix = "artifacts/adapter"

@@ -14,6 +14,7 @@ from typing import Any, Callable, Mapping, Sequence
 from .clients import ChatClient, complete_batch, validator_messages
 from .config import CapabilityConfig
 from .pipeline import extract_json_object
+from .speed import complete_with_speed, ensure_speed_columns
 
 def build_generation_prompt(
     capabilities: str,
@@ -314,6 +315,7 @@ class CapabilityStore:
             );
             """
         )
+        ensure_speed_columns(self.connection, "capability_results")
         self.connection.commit()
         return self
 
@@ -388,6 +390,7 @@ class CapabilityStore:
         baseline_answer: str,
         candidate_answer: str,
         verdict: Mapping[str, Any],
+        speed: Mapping[str, Any] | None = None,
     ) -> None:
         assert self.connection is not None
         baseline = verdict["baseline"]
@@ -415,6 +418,24 @@ class CapabilityStore:
                 json.dumps(verdict, ensure_ascii=False),
             ),
         )
+        if speed is not None:
+            self.connection.execute(
+                """
+                UPDATE capability_results SET baseline_duration_seconds = ?,
+                    baseline_completion_tokens = ?, candidate_duration_seconds = ?,
+                    candidate_completion_tokens = ?, candidate_retrieval_seconds = ?
+                WHERE run_id = ? AND prompt_index = ?
+                """,
+                (
+                    speed.get("baseline_duration_seconds"),
+                    speed.get("baseline_completion_tokens"),
+                    speed.get("candidate_duration_seconds"),
+                    speed.get("candidate_completion_tokens"),
+                    speed.get("candidate_retrieval_seconds"),
+                    run_id,
+                    index,
+                ),
+            )
         self.connection.commit()
 
     def finish_run(
@@ -533,11 +554,17 @@ def run_capability_workflow(
                     return pause()
                 example = examples[index]
                 answers = []
-                for client in (baseline_client, candidate_client):
-                    answer = client.complete([{"role": "user", "content": example["prompt"]}])
+                speeds = []
+                for prefix, client in (("baseline", baseline_client), ("candidate", candidate_client)):
+                    answer, speed = complete_with_speed(
+                        client,
+                        [{"role": "user", "content": example["prompt"]}],
+                        prefix=prefix,
+                    )
                     if not answer.strip():
                         raise ValueError(f"{_model_name(client)} returned an empty answer")
                     answers.append(answer)
+                    speeds.append(speed)
                 baseline_answer, candidate_answer = answers
                 verdict = rate_answers(validator_client, example, baseline_answer, candidate_answer)
                 result = {
@@ -550,7 +577,10 @@ def run_capability_workflow(
                     "baseline_reason": verdict["baseline"]["reason"],
                     "candidate_reason": verdict["candidate"]["reason"],
                 }
-                store.add_result(run_id, index, example, baseline_answer, candidate_answer, verdict)
+                store.add_result(
+                    run_id, index, example, baseline_answer, candidate_answer, verdict,
+                    speed={**speeds[0], **speeds[1]},
+                )
                 results.append(result)
                 if expired():
                     return pause()
