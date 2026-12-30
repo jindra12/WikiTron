@@ -268,9 +268,20 @@ Use `--rag-file rag/small/input/wikipedia.jsonl` instead of `--rag-workspace` to
 
 The package also records speed measurements for the baseline test, AGENTS/RAG test, and LoRA test. Each measured phase includes prompt count, mean and median seconds per prompt, and tokens/second when the API reports completion-token usage. AGENTS/RAG and LoRA timings include Wikipedia retrieval; retrieval-only means are stored separately. These values appear in the model card, `evaluation.json`, and `package-manifest.json`. Runs created before timing capture are marked `not_measured` rather than assigned invented values.
 
+## Local and Hugging Face RAG input
+
+The pipeline can use the existing HTTP retriever or a local/Hugging Face input. Pass `--rag-input` to `run`, `evaluate`, `main-train`, `batch`, or saved schedules. Local JSONL, JSON, CSV, and Parquet files are indexed with SQLite FTS5; Hugging Face repositories are downloaded with the `hf` CLI. Use `--rag-file` to select a file, `--rag-revision` to pin a revision, and `--rag-output-dir` / `--rag-index` to change the cache and index locations. `--no-retriever` disables retrieval.
+
+```bash
+pyenv exec python -m wikitron evaluate --input data/final_validation.jsonl \
+  --rag-input rag/small/input/wikipedia.jsonl --rag-index rag/local.sqlite3
+pyenv exec python -m wikitron evaluate --input data/final_validation.jsonl \
+  --rag-input datasets/namespace/wikipedia-rag --rag-file passages.jsonl
+```
+
 ## Wikipedia GraphRAG
 
-`init-rag` downloads Wikimedia article shards, converts them to GraphRAG JSONL, and runs Microsoft GraphRAG. The pinned dependency is `vendor/graphrag` at v3.3.0; no hand-written local RAG implementation is used.
+`init-rag` downloads Wikimedia article shards, converts them to GraphRAG JSONL, and runs Microsoft GraphRAG. The pinned dependency is `vendor/graphrag` at v3.3.0; pipeline retrieval can instead use the local/Hugging Face input described above.
 
 The size presets select bounded sets of Wikimedia multistream shards. Exact article counts and compressed sizes vary as Wikimedia publishes new dumps:
 

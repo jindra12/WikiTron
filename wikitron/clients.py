@@ -6,7 +6,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -175,6 +175,11 @@ def complete_batch(
     ) from last_error
 
 
+class Retriever(Protocol):
+    def search(self, query: str, *, limit: int = 5) -> list[Any]:
+        """Return retrieved evidence for a query."""
+
+
 class HttpRetriever:
     """Retrieve evidence from a configurable vector-RAG HTTP endpoint."""
 
@@ -204,7 +209,7 @@ class RagChatClient:
     def __init__(
         self,
         client: ChatClient,
-        retriever: HttpRetriever,
+        retriever: Retriever | None,
         *,
         policy: str = "",
         retrieval_limit: int = 3,
@@ -237,9 +242,13 @@ class RagChatClient:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("RAG answering requires a non-empty user prompt")
         self.last_query = query
-        retrieval_started = time.perf_counter()
-        self.last_evidence = self.retriever.search(query, limit=self.retrieval_limit)
-        self.last_retrieval_duration_seconds = time.perf_counter() - retrieval_started
+        if self.retriever is not None:
+            retrieval_started = time.perf_counter()
+            self.last_evidence = self.retriever.search(query, limit=self.retrieval_limit)
+            self.last_retrieval_duration_seconds = time.perf_counter() - retrieval_started
+        else:
+            self.last_evidence = []
+            self.last_retrieval_duration_seconds = None
         if self.policy and not any(
             isinstance(message, Mapping)
             and message.get("role") == "system"
@@ -248,15 +257,16 @@ class RagChatClient:
         ):
             conversation.insert(0, {"role": "system", "content": self.policy})
             user_index += 1
-        evidence_message = {
-            "role": "system",
-            "content": (
-                "Wiki RAG evidence for the user's question. Use this retrieved evidence "
-                "for every factual claim and do not answer from memory alone.\n"
-                + json.dumps(self.last_evidence, ensure_ascii=False, default=str)
-            ),
-        }
-        conversation.insert(user_index, evidence_message)
+        if self.retriever is not None:
+            evidence_message = {
+                "role": "system",
+                "content": (
+                    "Wiki RAG evidence for the user's question. Use this retrieved evidence "
+                    "for every factual claim and do not answer from memory alone.\n"
+                    + json.dumps(self.last_evidence, ensure_ascii=False, default=str)
+                ),
+            }
+            conversation.insert(user_index, evidence_message)
         return self.client.complete(
             conversation, max_tokens=max_tokens, temperature=temperature
         )

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .batch import DEFAULT_BATCH_DIR, BatchError, parse_duration, run_batch
 from .config import Settings
+from .rag_input import RAG_OPTION_FIELDS
 
 DEFAULT_SCHEDULE_FILE = "artifacts/batch/schedules.json"
 
@@ -303,6 +304,7 @@ def _schedule_options(settings: Settings, record: Mapping[str, Any]) -> dict[str
         "input_model": options.get("input_model"),
         "no_retriever": bool(options.get("no_retriever", False)),
         "data_dir": options.get("data_dir", "data"),
+        **{key: options[key] for key in RAG_OPTION_FIELDS if key in options},
     }
 
 

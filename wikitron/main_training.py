@@ -18,7 +18,7 @@ from .capabilities import (
     resolve_database_path,
     run_capability_workflow,
 )
-from .clients import ChatClient, HttpRetriever, RagChatClient, complete_batch, validator_messages
+from .clients import ChatClient, RagChatClient, Retriever, complete_batch, validator_messages
 from .config import MainTrainingConfig, TrainingConfig
 from .data import chat_example, write_jsonl
 from .model_input import is_huggingface_repo
@@ -547,7 +547,7 @@ def run_main_training(
     baseline_client: ChatClient,
     candidate_client: ChatClient,
     validator_client: ChatClient,
-    retriever: HttpRetriever,
+    retriever: Retriever | None,
     config: MainTrainingConfig,
     *,
     capability_config: CapabilityConfig | None = None,

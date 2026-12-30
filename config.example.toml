@@ -65,8 +65,16 @@ reasoning_effort = ""
 timeout_seconds = 60
 
 [retriever]
+# Leave input empty to use the HTTP retriever above.
 url = "http://127.0.0.1:8002/search"
 timeout_seconds = 30
+# Optional local file/directory or Hugging Face repository.
+input = ""
+file = ""
+revision = ""
+repo_type = "auto"
+output_dir = "rag/hf"
+index_path = "rag/retriever.sqlite3"
 
 [rag]
 # small/medium/large select 1/2/5 Wikimedia article shards.

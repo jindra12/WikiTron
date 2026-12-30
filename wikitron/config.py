@@ -52,12 +52,25 @@ class ClientConfig:
 class RetrieverConfig:
     url: str = "http://127.0.0.1:8001/search"
     timeout_seconds: float = 30.0
+    input: str = ""
+    file: str = ""
+    revision: str = ""
+    repo_type: str = "auto"
+    output_dir: str = "rag/hf"
+    index_path: str = "rag/retriever.sqlite3"
 
     def validate(self) -> None:
-        if not self.url:
-            raise ValueError("retriever url is required")
+        if not self.url and not self.input:
+            raise ValueError("retriever url or input is required")
         if self.timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
+        for name in ("input", "file", "revision", "output_dir", "index_path"):
+            if not isinstance(getattr(self, name), str):
+                raise ValueError(f"retriever {name} must be a string")
+        if not self.output_dir or not self.index_path:
+            raise ValueError("retriever output_dir and index_path are required")
+        if self.repo_type not in {"auto", "model", "dataset"}:
+            raise ValueError("retriever repo_type must be auto, model, or dataset")
 
     @classmethod
     def from_dict(cls, values: Mapping[str, Any]) -> "RetrieverConfig":

@@ -11,11 +11,12 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .clients import ChatClient, HttpRetriever
+from .clients import ChatClient
 from .config import MainTrainingConfig, Settings, TrainingConfig
 from .data import read_jsonl, write_jsonl
 from .main_training import run_main_training
 from .pipeline import evaluate_dataset, generate_datasets
+from .rag_input import make_retriever, retriever_config_from_options
 from .training import adapter_path, checkpoint_exists, train_with_deadline
 from .verifiers import ChatVerifier, CommandVerifier
 
@@ -217,6 +218,16 @@ def _write_evaluation(path: Path, results: list[dict]) -> None:
     _write_text_atomic(path, json.dumps(results, ensure_ascii=False, indent=2) + "\n")
 
 
+def _make_retriever(
+    settings: Settings,
+    no_retriever: bool,
+    options: Mapping[str, Any] | None,
+):
+    if no_retriever:
+        return None
+    return make_retriever(retriever_config_from_options(settings.retriever, options))
+
+
 def _run_simple_pipeline(
     settings: Settings,
     state: dict[str, Any],
@@ -227,6 +238,7 @@ def _run_simple_pipeline(
     no_retriever: bool,
     data_dir: Path,
     training_config: TrainingConfig | None = None,
+    retriever_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     stages = state["stages"]
     if _expired(deadline):
@@ -270,7 +282,7 @@ def _run_simple_pipeline(
             if settings.verifier_command
             else ChatVerifier(ChatClient(settings.verifier))
         )
-        retriever = None if no_retriever else HttpRetriever(settings.retriever)
+        retriever = _make_retriever(settings, no_retriever, retriever_options)
         results = evaluate_dataset(verifier, read_jsonl(data_dir / "final_validation.jsonl"), retriever)
         evaluation = output_dir / "evaluation.json"
         _write_evaluation(evaluation, results)
@@ -292,6 +304,8 @@ def _run_main_pipeline(
     training_config: TrainingConfig | None,
     capability_config: Any,
     input_model: str | None,
+    no_retriever: bool = False,
+    retriever_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if training_config is not None and input_model:
         training_config = replace(training_config, model_path=input_model)
@@ -307,7 +321,7 @@ def _run_main_pipeline(
         ChatClient(main_config.baseline or settings.trainee),
         ChatClient(main_config.candidate or settings.capabilities.candidate or settings.trainee),
         ChatClient(settings.verifier),
-        HttpRetriever(settings.retriever),
+        _make_retriever(settings, no_retriever, retriever_options),
         main_config,
         capability_config=capability_config,
         training_config=training_config,
@@ -353,10 +367,28 @@ def run_batch(
     main_config: MainTrainingConfig | None = None,
     training_config: TrainingConfig | None = None,
     capability_config: Any = None,
+    rag_input: str | None = None,
+    rag_file: str | None = None,
+    rag_revision: str | None = None,
+    rag_repo_type: str | None = None,
+    rag_output_dir: str | None = None,
+    rag_index: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Run one batch window, preserving state for the next invocation."""
 
+    retriever_options = {
+        key: value
+        for key, value in {
+            "rag_input": rag_input,
+            "rag_file": rag_file,
+            "rag_revision": rag_revision,
+            "rag_repo_type": rag_repo_type,
+            "rag_output_dir": rag_output_dir,
+            "rag_index": rag_index,
+        }.items()
+        if value is not None
+    }
     if pipeline not in PIPELINE_STAGES:
         raise BatchError(f"unknown pipeline: {pipeline}")
     if duration is not None and (start is not None or end is not None or start_at is not None or end_at is not None):
@@ -432,7 +464,7 @@ def run_batch(
             return _run_simple_pipeline(
                 settings, state, output, end_at, input_model=input_model,
                 no_retriever=no_retriever, data_dir=_resolve(data_dir),
-                training_config=training_config,
+                training_config=training_config, retriever_options=retriever_options,
             )
         return _run_main_pipeline(
             settings, state, output, end_at,
@@ -440,6 +472,8 @@ def run_batch(
             training_config=training_config,
             capability_config=capability_config or settings.capabilities,
             input_model=input_model,
+            no_retriever=no_retriever,
+            retriever_options=retriever_options,
         )
     except Exception as exc:
         state["status"] = "failed"

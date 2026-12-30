@@ -13,7 +13,7 @@ from typing import Sequence
 from .batch import DEFAULT_BATCH_DIR, BatchError, run_batch
 from .benchmarks import AA_OMNISCIENCE_DATASET_URL, BenchmarkError, run_prepublish
 from .capabilities import run_capability_workflow
-from .clients import ChatClient, ClientError, HttpRetriever
+from .clients import ChatClient, ClientError
 from .config import RAG_BUNDLE_SIZES, Settings, load_config
 from .main_training import run_main_training
 from .data import read_jsonl, write_jsonl
@@ -22,6 +22,7 @@ from .pipeline import evaluate_dataset, generate_datasets
 from .publish import publish_package
 from .rag import RagError, initialize_rag
 from .resources import CommandError
+from .rag_input import RAG_OPTION_FIELDS, make_retriever, retriever_config_from_options
 from .schedules import (
     DEFAULT_SCHEDULE_FILE,
     ScheduleError,
@@ -45,10 +46,20 @@ def _add_model_options(parser: argparse.ArgumentParser, *, input_required: bool 
     parser.add_argument("--skip-model-validation", action="store_true", help="skip the GGUF Hello world check")
 
 
+def _add_retriever_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--rag-input", help="local RAG file/directory or Hugging Face repo")
+    parser.add_argument("--rag-file", help="file to select within a RAG input directory")
+    parser.add_argument("--rag-revision", help="Hugging Face revision, branch, tag, or commit")
+    parser.add_argument("--rag-repo-type", choices=("auto", "model", "dataset"))
+    parser.add_argument("--rag-output-dir", help="Hugging Face RAG download/cache directory")
+    parser.add_argument("--rag-index", help="SQLite index path for local RAG input")
+
+
 def _add_pipeline_options(parser: argparse.ArgumentParser, *, schedule: bool = False) -> None:
     parser.add_argument("--pipeline", choices=("run", "main-train"), default="run")
     _add_model_options(parser)
     parser.add_argument("--no-retriever", action="store_true")
+    _add_retriever_options(parser)
     parser.add_argument("--data-dir", default="data", help="generated dataset directory")
     parser.add_argument("--questions", type=int, help="number of validator questions")
     parser.add_argument("--batch-size", type=int, help="validator generation batch size")
@@ -87,11 +98,13 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--input", required=True)
     evaluate.add_argument("--output", default="artifacts/evaluation.json")
     evaluate.add_argument("--no-retriever", action="store_true")
+    _add_retriever_options(evaluate)
 
     run = commands.add_parser("run", help="generate, train, and evaluate in sequence")
     run.add_argument("--output-dir", default="data")
     run.add_argument("--evaluation-output", default="artifacts/evaluation.json")
     run.add_argument("--no-retriever", action="store_true")
+    _add_retriever_options(run)
     _add_model_options(run)
 
     init_rag = commands.add_parser("init-rag", help="download Wikipedia and initialize GraphRAG")
@@ -123,6 +136,8 @@ def build_parser() -> argparse.ArgumentParser:
     main_train.add_argument("--database", help="SQLite results path")
     main_train.add_argument("--output-dir", help="generated dataset directory")
     _add_model_options(main_train)
+    _add_retriever_options(main_train)
+    main_train.add_argument("--no-retriever", action="store_true")
     main_train.add_argument(
         "--skip-training", action="store_true", help="evaluate models without running the LoRA trainer"
     )
@@ -249,6 +264,20 @@ def _training_config(
     return replace(settings.training, **overrides)
 
 
+def _rag_options(args: argparse.Namespace) -> dict[str, str]:
+    return {
+        name: getattr(args, name)
+        for name in RAG_OPTION_FIELDS
+        if getattr(args, name) is not None
+    }
+
+
+def _retriever_for_args(settings: Settings, args: argparse.Namespace):
+    if getattr(args, "no_retriever", False):
+        return None
+    return make_retriever(retriever_config_from_options(settings.retriever, vars(args)))
+
+
 def _batch_configs(settings: Settings, args: argparse.Namespace) -> dict[str, object]:
     overrides = {
         name: value
@@ -266,6 +295,7 @@ def _batch_configs(settings: Settings, args: argparse.Namespace) -> dict[str, ob
         "input_model": args.input_model,
         "no_retriever": args.no_retriever,
         "data_dir": args.data_dir,
+        **_rag_options(args),
     }
 
 
@@ -282,6 +312,7 @@ def _schedule_options(args: argparse.Namespace) -> dict[str, object]:
     for name in ("no_retriever", "skip_training", "skip_model_validation"):
         if getattr(args, name):
             options[name] = True
+    options.update(_rag_options(args))
     return options
 
 
@@ -447,7 +478,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ChatClient(baseline_config),
                 ChatClient(candidate_config),
                 validator,
-                HttpRetriever(settings.retriever),
+                _retriever_for_args(settings, args),
                 main_config,
                 capability_config=settings.capabilities,
                 training_config=None if args.skip_training else _training_config(settings, args),
@@ -541,7 +572,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "evaluate":
             examples = read_jsonl(args.input)
             verifier = make_verifier(settings)
-            retriever = None if args.no_retriever else HttpRetriever(settings.retriever)
+            retriever = _retriever_for_args(settings, args)
             results = evaluate_dataset(verifier, examples, retriever)
             _write_evaluation(args.output, results)
             print(f"wrote {len(results)} evaluations to {args.output}")
@@ -557,7 +588,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             adapter = train(training)
             verifier = make_verifier(settings)
-            retriever = None if args.no_retriever else HttpRetriever(settings.retriever)
+            retriever = _retriever_for_args(settings, args)
             results = evaluate_dataset(verifier, datasets["final_validation"], retriever)
             _write_evaluation(args.evaluation_output, results)
             print(f"training finished; expected adapter: {adapter}")

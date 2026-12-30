@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping, Sequence
 
-from .clients import ChatClient, HttpRetriever
+from .clients import ChatClient, Retriever
 from .config import DatasetConfig
 from .data import chat_example, prompt_from_example
 from .verifiers import ChatVerifier
@@ -151,7 +151,7 @@ def generate_datasets(
 def evaluate_dataset(
     verifier: ChatVerifier,
     examples: Sequence[Mapping[str, object]],
-    retriever: HttpRetriever | None = None,
+    retriever: Retriever | None = None,
 ) -> list[dict[str, Any]]:
     """Evaluate examples sequentially, optionally retrieving evidence for each."""
 
