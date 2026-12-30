@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import subprocess
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from .config import TrainingConfig
-from .resources import run_command
+from .resources import CommandError, run_command
 
 
 def adapter_path(config: TrainingConfig) -> Path:
@@ -49,6 +52,15 @@ def build_trainer_command(config: TrainingConfig) -> list[str]:
     return command
 
 
+def checkpoint_exists(config: TrainingConfig) -> bool:
+    """Return whether the trainer has a resumable adapter and position state."""
+
+    output = Path(config.output_prefix)
+    if not output.is_absolute():
+        output = Path(config.working_directory) / output
+    return Path(f"{output}.state").is_file() and Path(f"{output}.lora.gguf").is_file()
+
+
 def train(config: TrainingConfig) -> Path:
     """Run training with bounded time and return the expected adapter path."""
 
@@ -63,3 +75,69 @@ def train(config: TrainingConfig) -> Path:
         cwd=config.working_directory,
     )
     return adapter_path(config)
+
+
+@dataclass(frozen=True)
+class TrainingRunResult:
+    """Result of a trainer invocation, including a graceful time-window stop."""
+
+    adapter: Path
+    completed: bool
+    paused: bool
+    returncode: int
+
+
+def train_with_deadline(
+    config: TrainingConfig,
+    *,
+    deadline: float | None = None,
+    resume: bool = False,
+    log_path: str | Path | None = None,
+) -> TrainingRunResult:
+    """Run the trainer, sending SIGTERM at the deadline so it can save a resume state."""
+
+    config.validate()
+    output = Path(config.output_prefix)
+    if not output.is_absolute():
+        output = Path(config.working_directory) / output
+    output.parent.mkdir(parents=True, exist_ok=True)
+    command = build_trainer_command(config)
+    if resume:
+        command.append("--resume")
+    log_handle = None
+    try:
+        if log_path is not None:
+            log_path = Path(log_path)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_handle = log_path.open("a", encoding="utf-8")
+        process = subprocess.Popen(
+            command,
+            cwd=config.working_directory,
+            stdout=log_handle if log_handle is not None else None,
+            stderr=subprocess.STDOUT if log_handle is not None else None,
+        )
+        paused = False
+        while True:
+            timeout = None if deadline is None else max(0.0, deadline - time.time())
+            try:
+                returncode = process.wait(timeout=timeout)
+                break
+            except subprocess.TimeoutExpired:
+                paused = True
+                process.terminate()
+                try:
+                    returncode = process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    returncode = process.wait()
+                break
+        if paused:
+            return TrainingRunResult(adapter_path(config), False, True, returncode)
+        if returncode:
+            raise CommandError(f"trainer failed with exit code {returncode}")
+        return TrainingRunResult(adapter_path(config), True, False, returncode)
+    except OSError as exc:
+        raise CommandError(f"could not start trainer: {exc}") from exc
+    finally:
+        if log_handle is not None:
+            log_handle.close()

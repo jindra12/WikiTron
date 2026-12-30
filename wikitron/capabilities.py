@@ -6,8 +6,10 @@ import json
 import math
 import sqlite3
 import statistics
+import time
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .clients import ChatClient, complete_batch, validator_messages
 from .config import CapabilityConfig
@@ -59,15 +61,20 @@ def parse_generated_examples(text: str, expected_count: int) -> list[dict[str, s
     return examples
 
 
-def generate_examples(client: ChatClient, config: CapabilityConfig) -> list[dict[str, str]]:
+def generate_examples(
+    client: ChatClient,
+    config: CapabilityConfig,
+    previous_prompts: Sequence[str] = (),
+) -> list[dict[str, str]]:
     """Generate the complete suite in bounded validator batches."""
 
     config.validate()
     examples: list[dict[str, str]] = []
     seen: set[str] = set()
+    previous = list(previous_prompts)
     for offset in range(0, config.count, config.batch_size):
         count = min(config.batch_size, config.count - offset)
-        previous = [example["prompt"] for example in examples]
+        previous = list(previous_prompts) + [example["prompt"] for example in examples]
         batch = complete_batch(
             client,
             validator_messages(
@@ -269,6 +276,7 @@ class CapabilityStore:
     def __enter__(self) -> "CapabilityStore":
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(self.path)
+        self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")
         self.connection.executescript(
             """
@@ -334,6 +342,43 @@ class CapabilityStore:
         )
         self.connection.commit()
         return int(cursor.lastrowid)
+
+    def get_run(self, run_id: int) -> dict[str, Any] | None:
+        assert self.connection is not None
+        row = self.connection.execute(
+            "SELECT * FROM capability_runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_results(self, run_id: int) -> list[dict[str, Any]]:
+        assert self.connection is not None
+        rows = self.connection.execute(
+            "SELECT * FROM capability_results WHERE run_id = ? ORDER BY prompt_index",
+            (run_id,),
+        ).fetchall()
+        results = []
+        for row in rows:
+            results.append({
+                "prompt_index": row["prompt_index"],
+                "ability": row["ability"],
+                "prompt": row["prompt"],
+                "answer": row["reference_answer"],
+                "baseline_answer": row["baseline_answer"],
+                "candidate_answer": row["candidate_answer"],
+                "baseline_rating": row["baseline_rating"],
+                "candidate_rating": row["candidate_rating"],
+                "baseline_reason": row["baseline_reason"],
+                "candidate_reason": row["candidate_reason"],
+            })
+        return results
+
+    def mark_paused(self, run_id: int) -> None:
+        assert self.connection is not None
+        self.connection.execute(
+            "UPDATE capability_runs SET status = 'paused', passed = 0 WHERE id = ?",
+            (run_id,),
+        )
+        self.connection.commit()
 
     def add_result(
         self,
@@ -415,27 +460,78 @@ def run_capability_workflow(
     config: CapabilityConfig,
     database_path: str | Path | None = None,
     regression_std_dev: float = 2.0,
+    *,
+    resume_run_id: int | None = None,
+    deadline: float | None = None,
+    stage_callback: Callable[[str, str, Mapping[str, Any] | None], None] | None = None,
 ) -> dict[str, Any]:
     """Generate, rate, compare, and persist a capability regression run."""
 
     config.validate()
     if regression_std_dev < 0:
         raise ValueError("regression standard-deviation gate cannot be negative")
-    examples = generate_examples(validator_client, config)
     database = resolve_database_path(database_path or config.database)
-    results: list[dict[str, Any]] = []
-    baseline_ratings: list[float] = []
-    candidate_ratings: list[float] = []
-    with CapabilityStore(database) as store:
-        run_id = store.start_run(
-            capabilities=config.capabilities,
-            baseline_model=_model_name(baseline_client),
-            candidate_model=_model_name(candidate_client),
-            validator_model=_model_name(validator_client),
-            total=config.count,
-        )
-        try:
-            for index, example in enumerate(examples):
+    run_id = resume_run_id
+    try:
+        with CapabilityStore(database) as store:
+            if run_id is None:
+                examples = generate_examples(validator_client, config)
+                run_id = store.start_run(
+                    capabilities=config.capabilities,
+                    baseline_model=_model_name(baseline_client),
+                    candidate_model=_model_name(candidate_client),
+                    validator_model=_model_name(validator_client),
+                    total=config.count,
+                )
+                results: list[dict[str, Any]] = []
+            else:
+                saved_run = store.get_run(run_id)
+                if saved_run is None:
+                    raise ValueError(f"capability run not found: {run_id}")
+                if saved_run["status"] in {"completed", "failed"}:
+                    raise ValueError(f"capability run {run_id} is already finished")
+                results = store.get_results(run_id)
+                if len(results) < config.count:
+                    missing_config = replace(config, count=config.count - len(results))
+                    missing = generate_examples(
+                        validator_client,
+                        missing_config,
+                        previous_prompts=[item["prompt"] for item in results],
+                    )
+                    examples = [
+                        {"ability": item["ability"], "prompt": item["prompt"], "answer": item["answer"]}
+                        for item in results
+                    ] + missing
+                else:
+                    examples = [
+                        {"ability": item["ability"], "prompt": item["prompt"], "answer": item["answer"]}
+                        for item in results
+                    ]
+
+            def notify(status: str, details: Mapping[str, Any] | None = None) -> None:
+                if stage_callback is not None:
+                    stage_callback("regression", status, details)
+
+            def expired() -> bool:
+                return deadline is not None and time.time() >= deadline
+
+            def pause() -> dict[str, Any]:
+                store.mark_paused(run_id)
+                notify("paused", {"reason": "window ended", "run_id": run_id})
+                return {
+                    "paused": True,
+                    "run_id": run_id,
+                    "database": str(database),
+                    "results": results,
+                    "passed": False,
+                    "total": len(results),
+                }
+
+            notify("running")
+            for index in range(len(results), config.count):
+                if expired():
+                    return pause()
+                example = examples[index]
                 answers = []
                 for client in (baseline_client, candidate_client):
                     answer = client.complete([{"role": "user", "content": example["prompt"]}])
@@ -443,44 +539,39 @@ def run_capability_workflow(
                         raise ValueError(f"{_model_name(client)} returned an empty answer")
                     answers.append(answer)
                 baseline_answer, candidate_answer = answers
-                verdict = rate_answers(
-                    validator_client, example, baseline_answer, candidate_answer
-                )
-                baseline_rating = verdict["baseline"]["rating"]
-                candidate_rating = verdict["candidate"]["rating"]
-                baseline_ratings.append(baseline_rating)
-                candidate_ratings.append(candidate_rating)
+                verdict = rate_answers(validator_client, example, baseline_answer, candidate_answer)
                 result = {
                     "prompt_index": index,
                     **example,
                     "baseline_answer": baseline_answer,
                     "candidate_answer": candidate_answer,
-                    "baseline_rating": baseline_rating,
-                    "candidate_rating": candidate_rating,
+                    "baseline_rating": verdict["baseline"]["rating"],
+                    "candidate_rating": verdict["candidate"]["rating"],
                     "baseline_reason": verdict["baseline"]["reason"],
                     "candidate_reason": verdict["candidate"]["reason"],
                 }
-                store.add_result(
-                    run_id, index, example, baseline_answer, candidate_answer, verdict
-                )
+                store.add_result(run_id, index, example, baseline_answer, candidate_answer, verdict)
                 results.append(result)
-            baseline_stats = rating_statistics(baseline_ratings)
-            candidate_stats = rating_statistics(candidate_ratings)
+                if expired():
+                    return pause()
+            baseline_stats = rating_statistics([item["baseline_rating"] for item in results])
+            candidate_stats = rating_statistics([item["candidate_rating"] for item in results])
             threshold = baseline_stats["mean"] - regression_std_dev * baseline_stats["std_dev"]
             passed = candidate_stats["mean"] >= threshold
-            store.finish_run(
-                run_id, "completed", passed, baseline_stats, candidate_stats, threshold
-            )
-        except Exception:
-            store.finish_run(run_id, "failed", False)
-            raise
-    return {
-        "run_id": run_id,
-        "results": results,
-        "database": str(database),
-        "baseline": baseline_stats,
-        "candidate": candidate_stats,
-        "threshold": threshold,
-        "passed": passed,
-        "total": len(results),
-    }
+            store.finish_run(run_id, "completed", passed, baseline_stats, candidate_stats, threshold)
+            notify("completed")
+            return {
+                "run_id": run_id,
+                "results": results,
+                "database": str(database),
+                "baseline": baseline_stats,
+                "candidate": candidate_stats,
+                "threshold": threshold,
+                "passed": passed,
+                "total": len(results),
+            }
+    except Exception:
+        if run_id is not None:
+            with CapabilityStore(database) as store:
+                store.finish_run(run_id, "failed", False)
+        raise

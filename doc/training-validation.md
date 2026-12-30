@@ -21,7 +21,7 @@ Topic lists for the regression and generated sets are configurable and can be ex
 3. A second, evaluator model grades correctness and RAG behavior. In adaptive mode, it identifies the tested model's strong and weak areas and selects additional topics and questions accordingly.
 4. Train the LoRA on the large training set, then compare base and LoRA on the final validation set using identical prompts and generation settings.
 
-The input GGUF checkpoint is configurable through `training.model_path` or `--input-model` on `train`, `run`, and `main-train`, so a different compatible checkpoint can be trained without changing the workflow.
+The input GGUF checkpoint is configurable through `training.model_path` or `--input-model` on `train`, `run`, `main-train`, `batch`, and saved schedules, so a different compatible checkpoint can be trained without changing the workflow.
 
 The main `main-train` workflow treats the validator only as an OpenAI-compatible chat-completions endpoint. WikiTron sends ordinary chat requests and does not implement or assume a particular validator search provider or tool schema. The validator deployment should provide web search and Wikipedia RAG capabilities for dataset generation and grading; these are documentation requirements, not code dependencies. Its system prompt requires online verification from a reputable source (preferably Wikipedia-like), forbids unverified test questions, and requires the validator to stop when internet access is unavailable. The validator's initial connection check remains a separate exact-`Hello` test.
 
@@ -46,6 +46,30 @@ RAG is required for externally verifiable factual claims. Math and code can use 
 ## Final validation
 
 The final validation set is held out from training and adaptive generation. Evaluate the base model and the LoRA adapter on the same examples and settings, and report correctness, RAG usage, evidence support, and regressions. The base-prompt regression set remains a quick gate, while the larger final validation set is the release check.
+
+## Resumable batch windows and schedules
+
+`batch` adds a deadline to the same generate/train/evaluate or validator-driven pipeline. Clock windows use `HH:MM` and default to `Europe/Prague`; overnight windows are supported. Relative durations accept `s`, `m`, `h`, `d`, and `w` suffixes, including compound values such as `1h30m`.
+
+```bash
+python -m wikitron batch --pipeline main-train --start 05:00 --end 09:00
+python -m wikitron batch --pipeline run --for 1h
+```
+
+The gitignored `artifacts/batch/report.md` report shows the current status, stage progress, window, and details. `state.json` preserves progress and `trainer.log` preserves trainer output. At a deadline, the trainer receives SIGTERM and saves its native LoRA checkpoint; the next invocation uses `--resume`. The validator-driven workflow also resumes its SQLite main-training and capability-regression runs. Pass `--reset` to start a fresh batch rather than silently discarding saved progress.
+
+Schedules provide CRUD for recurring intervals and single events. The default registry is the gitignored `artifacts/batch/schedules.json`:
+
+```bash
+python -m wikitron schedule add --name nightly --kind interval --every 1d --for 4h
+python -m wikitron schedule add --name once --kind once \
+  --at 2026-12-31T05:00:00+01:00 --for 1h
+python -m wikitron schedule list
+python -m wikitron schedule update --id SCHEDULE_ID --disable
+python -m wikitron schedule remove --id SCHEDULE_ID
+```
+
+Run `python -m wikitron schedule run` from cron every minute to execute due jobs. Each job writes its own report under `artifacts/batch/runs/SCHEDULE_ID/report.md`; removing a schedule does not delete its reports or checkpoints.
 
 ## Pre-publish benchmarks
 

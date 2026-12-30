@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Sequence
 
+from .batch import DEFAULT_BATCH_DIR, BatchError, run_batch
 from .benchmarks import AA_OMNISCIENCE_DATASET_URL, BenchmarkError, run_prepublish
 from .capabilities import run_capability_workflow
 from .clients import ChatClient, ClientError, HttpRetriever
@@ -20,8 +21,41 @@ from .pipeline import evaluate_dataset, generate_datasets
 from .publish import publish_package
 from .rag import RagError, initialize_rag
 from .resources import CommandError
+from .schedules import (
+    DEFAULT_SCHEDULE_FILE,
+    ScheduleError,
+    create_schedule,
+    get_schedule,
+    list_schedules,
+    remove_schedule,
+    run_due_schedules,
+    update_schedule,
+)
 from .training import adapter_path, train
 from .verifiers import ChatVerifier, CommandVerifier
+
+
+def _add_pipeline_options(parser: argparse.ArgumentParser, *, schedule: bool = False) -> None:
+    parser.add_argument("--pipeline", choices=("run", "main-train"), default="run")
+    parser.add_argument("--input-model", help="GGUF checkpoint to train from")
+    parser.add_argument("--no-retriever", action="store_true")
+    parser.add_argument("--data-dir", default="data", help="generated dataset directory")
+    parser.add_argument("--questions", type=int, help="number of validator questions")
+    parser.add_argument("--batch-size", type=int, help="validator generation batch size")
+    parser.add_argument("--database", help="SQLite results path")
+    parser.add_argument("--main-output-dir", help="main-training dataset directory")
+    parser.add_argument("--skip-training", action="store_true")
+    if schedule:
+        parser.add_argument("--batch-output-dir", default=DEFAULT_BATCH_DIR)
+
+
+def _add_schedule_timing_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--kind", choices=("interval", "once"), default="interval")
+    parser.add_argument("--every", help="recurring interval, for example 1h or 2d")
+    parser.add_argument("--at", help="ISO start time; required for a one-off schedule")
+    parser.add_argument("--for", dest="duration", help="run duration, for example 30m, 1h, or 2d")
+    parser.add_argument("--timezone", default="Europe/Prague")
+    parser.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,6 +148,46 @@ def build_parser() -> argparse.ArgumentParser:
     publish_parser.add_argument("--license", default="mit", help="model-card license identifier")
     publish_parser.add_argument("--private", action="store_true", help="create a private Hub repository")
     publish_parser.add_argument("--dry-run", action="store_true", help="stage the package without uploading")
+
+    batch_parser = commands.add_parser("batch", help="run a resumable time-window pipeline")
+    _add_pipeline_options(batch_parser)
+    batch_parser.add_argument("--start", help="window start HH:MM")
+    batch_parser.add_argument("--end", help="window end HH:MM")
+    batch_parser.add_argument("--for", dest="duration", help="run for a relative duration such as 30m, 1h, or 2d")
+    batch_parser.add_argument("--timezone", default="Europe/Prague")
+    batch_parser.add_argument("--output-dir", default=DEFAULT_BATCH_DIR)
+    batch_parser.add_argument("--reset", action="store_true", help="discard saved batch progress")
+    batch_parser.add_argument("--wait", action="store_true", help="wait for the next clock window")
+
+    schedule_parser = commands.add_parser("schedule", help="manage and run batch schedules")
+    schedule_commands = schedule_parser.add_subparsers(dest="schedule_command", required=True)
+    schedule_add = schedule_commands.add_parser("add", help="create an interval or one-off schedule")
+    schedule_add.add_argument("--name", required=True)
+    _add_schedule_timing_options(schedule_add)
+    _add_pipeline_options(schedule_add, schedule=True)
+    schedule_list = schedule_commands.add_parser("list", help="list saved schedules")
+    schedule_list.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
+    schedule_show = schedule_commands.add_parser("show", help="show one schedule")
+    schedule_show.add_argument("--id", required=True)
+    schedule_show.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
+    schedule_update = schedule_commands.add_parser("update", help="update a saved schedule")
+    schedule_update.add_argument("--id", required=True)
+    schedule_update.add_argument("--name")
+    _add_schedule_timing_options(schedule_update)
+    _add_pipeline_options(schedule_update, schedule=True)
+    schedule_update.add_argument("--enable", dest="enabled", action="store_const", const=True)
+    schedule_update.add_argument("--disable", dest="enabled", action="store_const", const=False)
+    schedule_update.set_defaults(
+        kind=None, every=None, at=None, duration=None, timezone=None, pipeline=None,
+        input_model=None, no_retriever=None, data_dir=None, questions=None,
+        batch_size=None, database=None, main_output_dir=None, skip_training=None,
+        batch_output_dir=None,
+    )
+    schedule_remove = schedule_commands.add_parser("remove", help="remove a saved schedule")
+    schedule_remove.add_argument("--id", required=True)
+    schedule_remove.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
+    schedule_run = schedule_commands.add_parser("run", help="execute all due schedules once")
+    schedule_run.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
     return parser
 
 
@@ -141,12 +215,115 @@ def make_verifier(settings: Settings):
     return ChatVerifier(validator)
 
 
+def _batch_configs(settings: Settings, args: argparse.Namespace) -> dict[str, object]:
+    overrides = {
+        name: value
+        for name in ("batch_size", "database")
+        if (value := getattr(args, name)) is not None
+    }
+    if args.main_output_dir is not None:
+        overrides["output_dir"] = args.main_output_dir
+    if args.questions is not None:
+        overrides["question_count"] = args.questions
+    return {
+        "main_config": replace(settings.main_training, **overrides),
+        "training_config": None if args.skip_training else replace(
+            settings.training, model_path=args.input_model or settings.training.model_path
+        ),
+        "capability_config": settings.capabilities,
+        "input_model": args.input_model,
+        "no_retriever": args.no_retriever,
+        "data_dir": args.data_dir,
+    }
+
+
+def _schedule_options(args: argparse.Namespace) -> dict[str, object]:
+    options: dict[str, object] = {}
+    for name in ("input_model", "data_dir", "batch_output_dir", "questions", "batch_size", "database", "main_output_dir"):
+        value = getattr(args, name)
+        if value is not None:
+            options[name] = value
+    for name in ("no_retriever", "skip_training"):
+        if getattr(args, name):
+            options[name] = True
+    return options
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
         settings = load_config(args.config) if args.config else Settings()
         settings.validate()
+        if args.command == "batch":
+            result = run_batch(
+                settings,
+                pipeline=args.pipeline,
+                start=args.start,
+                end=args.end,
+                duration=args.duration,
+                timezone_name=args.timezone,
+                output_dir=args.output_dir,
+                reset=args.reset,
+                wait=args.wait,
+                **_batch_configs(settings, args),
+            )
+            print(f"batch {result['status']}: {result['report']}")
+            return 0 if result["status"] != "failed" else 1
+        if args.command == "schedule":
+            if args.schedule_command == "add":
+                record = create_schedule(
+                    args.name,
+                    path=args.registry,
+                    pipeline=args.pipeline,
+                    kind=args.kind,
+                    every=args.every,
+                    at=args.at,
+                    duration=args.duration,
+                    timezone_name=args.timezone,
+                    options=_schedule_options(args),
+                )
+                print(f"created schedule {record['id']}: {record['name']}")
+                return 0
+            if args.schedule_command == "list":
+                records = list_schedules(args.registry)
+                print(json.dumps(records, ensure_ascii=False, indent=2))
+                return 0
+            if args.schedule_command == "show":
+                print(json.dumps(get_schedule(args.id, args.registry), ensure_ascii=False, indent=2))
+                return 0
+            if args.schedule_command == "update":
+                updates = {
+                    name: value
+                    for name, value in {
+                        "name": args.name,
+                        "enabled": args.enabled,
+                        "pipeline": args.pipeline,
+                        "kind": args.kind,
+                        "every": args.every,
+                        "at": args.at,
+                        "duration": args.duration,
+                        "timezone_name": args.timezone,
+                    }.items()
+                    if value is not None
+                }
+                options = _schedule_options(args)
+                if options:
+                    updates["options"] = options
+                record = update_schedule(args.id, path=args.registry, **updates)
+                print(json.dumps(record, ensure_ascii=False, indent=2))
+                return 0
+            if args.schedule_command == "remove":
+                record = remove_schedule(args.id, args.registry)
+                print(f"removed schedule {record['id']}: {record['name']}")
+                return 0
+            if args.schedule_command == "run":
+                results = run_due_schedules(settings, path=args.registry)
+                if not results:
+                    print("no due schedules")
+                for result in results:
+                    print(f"schedule {result['id']}: {result['status']} ({result['report']})")
+                return 0 if all(result["status"] != "failed" for result in results) else 1
         if args.command == "prepublish":
             candidate_config = (
                 settings.main_training.candidate
@@ -329,7 +506,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"wrote {len(results)} evaluations to {args.evaluation_output}")
             return 0
         parser.error(f"unknown command: {args.command}")
-    except (BenchmarkError, ClientError, CommandError, OSError, ValueError, RagError, sqlite3.Error) as exc:
+    except (BatchError, BenchmarkError, ClientError, CommandError, OSError, ScheduleError, ValueError, RagError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 1

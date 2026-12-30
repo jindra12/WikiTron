@@ -69,9 +69,43 @@ pyenv exec python -m wikitron --config config.toml evaluate --input data/final_v
 
 Use `run` to perform all three steps in one invocation. Tests use fake clients and commands; they do not require model inference or a running RAG service. Generated datasets, adapters, evaluation results, local configuration, and downloaded environments are ignored by Git.
 
-The input GGUF checkpoint is configurable with `training.model_path` or the `--input-model` option on `train`, `run`, and `main-train`. This lets the same workflow train a different compatible checkpoint without editing the trainer command.
+The input GGUF checkpoint is configurable with `training.model_path` or the `--input-model` option on `train`, `run`, `main-train`, `batch`, and saved schedules. This lets the same workflow train a different compatible checkpoint without editing the trainer command.
 
 Inspired by Microsoft's smarter RAG product and similar approaches to token embeddings, WikiTron would combine Nemotron with a local copy of Wikipedia and package the result as a single model—one that looks things up obsessively and might beat Claude.
+
+## Resumable batch windows and schedules
+
+The existing `run` command still performs one uninterrupted pipeline. Use `batch` when a pipeline must stop at a time boundary and continue later without starting over:
+
+```bash
+# Run only inside 05:00–09:00 Europe/Prague; without --wait, cron can invoke it later.
+pyenv exec python -m wikitron --config config.toml batch \
+  --pipeline main-train --start 05:00 --end 09:00
+
+# Or run for a relative duration: 30m, 1h, 2d, or a compound value such as 1h30m.
+pyenv exec python -m wikitron --config config.toml batch --pipeline run --for 1h
+```
+
+Batch progress is stored in the gitignored `artifacts/batch/` directory. `report.md` is the human-readable status report, `state.json` is the resumable state, and `trainer.log` contains trainer output. A paused LoRA run is resumed with the trainer's native `--resume` checkpoint support. `main-train` also resumes its saved SQLite run and capability-regression run. Use `--reset` to discard the saved batch progress and start a fresh pipeline; it does not delete the schedule registry.
+
+For recurring and one-off jobs, `schedule` provides create, read, update, and remove operations. The registry is `artifacts/batch/schedules.json` by default (override with `--registry`):
+
+```bash
+# Every day, run main-train for four hours.
+pyenv exec python -m wikitron schedule add --name nightly \
+  --kind interval --every 1d --for 4h --pipeline main-train
+
+# Run once at an ISO start time.
+pyenv exec python -m wikitron schedule add --name release-check \
+  --kind once --at 2026-12-31T05:00:00+01:00 --for 1h
+
+pyenv exec python -m wikitron schedule list
+pyenv exec python -m wikitron schedule show --id SCHEDULE_ID
+pyenv exec python -m wikitron schedule update --id SCHEDULE_ID --disable
+pyenv exec python -m wikitron schedule remove --id SCHEDULE_ID
+```
+
+`schedule run` executes each due job once and is intended to be called from cron every minute; it does not require a separate daemon. Each job has its own gitignored report under `artifacts/batch/runs/SCHEDULE_ID/report.md`. Interval jobs advance to the next interval after an attempt; one-off jobs are marked complete after a completed or failed attempt. Use `--enable`/`--disable` to update a job without removing it.
 
 ## Validator model connection
 

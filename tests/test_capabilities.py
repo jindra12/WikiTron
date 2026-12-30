@@ -228,6 +228,41 @@ class CapabilityTests(unittest.TestCase):
                 passed = connection.execute("SELECT passed FROM capability_runs").fetchone()[0]
             self.assertEqual(passed, 0)
 
+    def test_paused_regression_resumes_same_run(self):
+        examples = [
+            {"prompt": "p1", "answer": "a1", "ability": "coding"},
+            {"prompt": "p2", "answer": "a2", "ability": "math"},
+        ]
+        first_verdict = {
+            "baseline": {"rating": 65, "reason": "ok"},
+            "candidate": {"rating": 60, "reason": "ok"},
+        }
+        second_verdict = {
+            "baseline": {"rating": 67, "reason": "ok"},
+            "candidate": {"rating": 62, "reason": "ok"},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "results.sqlite3"
+            config = CapabilityConfig(count=2, batch_size=2, database=str(database))
+            with patch("wikitron.capabilities.generate_examples", return_value=examples), patch(
+                "wikitron.capabilities.rate_answers", return_value=first_verdict
+            ), patch("wikitron.capabilities.time.time", side_effect=[0, 100]):
+                paused = run_capability_workflow(
+                    TestedClient(), TestedClient(), ValidatorClient(), config, deadline=100
+                )
+            self.assertTrue(paused["paused"])
+            with patch("wikitron.capabilities.generate_examples", return_value=[examples[1]]), patch(
+                "wikitron.capabilities.rate_answers", return_value=second_verdict
+            ):
+                finished = run_capability_workflow(
+                    TestedClient(), TestedClient(), ValidatorClient(), config,
+                    resume_run_id=paused["run_id"],
+                )
+            self.assertEqual(finished["run_id"], paused["run_id"])
+            self.assertEqual(finished["total"], 2)
+            with sqlite3.connect(database) as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM capability_runs").fetchone()[0], 1)
+
     def test_capabilities_cli_command(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "results.sqlite3"

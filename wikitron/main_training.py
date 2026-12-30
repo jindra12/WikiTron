@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .capabilities import (
     CapabilityConfig,
@@ -21,7 +22,7 @@ from .clients import ChatClient, HttpRetriever, RagChatClient, complete_batch, v
 from .config import MainTrainingConfig, TrainingConfig
 from .data import chat_example, write_jsonl
 from .pipeline import extract_json_object
-from .training import train
+from .training import adapter_path, checkpoint_exists, train, train_with_deadline
 
 def build_question_generation_prompt(
     count: int,
@@ -248,6 +249,7 @@ class MainTrainingStore:
     def __enter__(self) -> "MainTrainingStore":
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(self.path)
+        self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")
         self.connection.executescript(
             """
@@ -319,6 +321,62 @@ class MainTrainingStore:
         )
         self.connection.commit()
         return int(cursor.lastrowid)
+
+    def get_run(self, run_id: int) -> dict[str, Any] | None:
+        assert self.connection is not None
+        row = self.connection.execute(
+            "SELECT * FROM main_training_runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_results(self, run_id: int) -> list[dict[str, Any]]:
+        assert self.connection is not None
+        rows = self.connection.execute(
+            "SELECT * FROM main_training_results WHERE run_id = ? ORDER BY prompt_index",
+            (run_id,),
+        ).fetchall()
+        results = []
+        for row in rows:
+            item = {
+                "category": row["category"],
+                "prompt": row["prompt"],
+                "answer": row["reference_answer"],
+                "baseline_answer": row["baseline_answer"],
+                "baseline_verdict": {
+                    "rating": row["baseline_rating"],
+                    "correct": bool(row["baseline_correct"]),
+                    "reason": row["baseline_reason"],
+                    "sources": json.loads(row["baseline_evidence_json"]),
+                },
+            }
+            if row["candidate_answer"] is not None:
+                evidence = json.loads(row["candidate_evidence_json"] or "{}")
+                item["candidate_answer"] = row["candidate_answer"]
+                item["candidate_verdict"] = {
+                    "rating": row["candidate_rating"],
+                    "correct": bool(row["candidate_correct"]),
+                    "reason": row["candidate_reason"],
+                    "sources": evidence.get("sources", []),
+                }
+                item["candidate_evidence"] = evidence.get("retrieval", [])
+            results.append(item)
+        return results
+
+    def mark_paused(self, run_id: int) -> None:
+        assert self.connection is not None
+        self.connection.execute(
+            "UPDATE main_training_runs SET status = 'paused', passed = 0 WHERE id = ?",
+            (run_id,),
+        )
+        self.connection.commit()
+
+    def set_regression_run_id(self, run_id: int, regression_run_id: int) -> None:
+        assert self.connection is not None
+        self.connection.execute(
+            "UPDATE main_training_runs SET regression_run_id = ? WHERE id = ?",
+            (regression_run_id, run_id),
+        )
+        self.connection.commit()
 
     def add_baseline_result(
         self,
@@ -462,6 +520,9 @@ def run_main_training(
     capability_config: CapabilityConfig | None = None,
     training_config: TrainingConfig | None = None,
     agents_policy: str | None = None,
+    resume_run_id: int | None = None,
+    deadline: float | None = None,
+    stage_callback: Callable[[str, str, Mapping[str, Any] | None], None] | None = None,
 ) -> dict[str, Any]:
     """Run baseline, AGENTS/RAG gate, optional LoRA training, and regression gate."""
 
@@ -485,30 +546,80 @@ def run_main_training(
     output_dir.mkdir(parents=True, exist_ok=True)
     rag_trainee = RagChatClient(baseline_client, retriever, policy=policy)
     capability_config = capability_config or CapabilityConfig(database=config.database)
-    run_id: int | None = None
+    run_id: int | None = resume_run_id
     adapter = None
+    question_count = config.question_count
     try:
         with MainTrainingStore(database) as store:
-            run_id = store.start_run(
-                question_count=config.question_count,
-                baseline_model=_model_name(baseline_client),
-                candidate_model=_model_name(candidate_client),
-                validator_model=_model_name(validator_client),
-                agents_policy=policy,
-            )
-            examples: list[dict[str, Any]] = []
-            seen: set[str] = set()
-            weak_areas: list[str] = []
+            if run_id is None:
+                run_id = store.start_run(
+                    question_count=question_count,
+                    baseline_model=_model_name(baseline_client),
+                    candidate_model=_model_name(candidate_client),
+                    validator_model=_model_name(validator_client),
+                    agents_policy=policy,
+                )
+                examples: list[dict[str, Any]] = []
+                seen: set[str] = set()
+                weak_areas: list[str] = []
+                regression_run_id = None
+            else:
+                saved_run = store.get_run(run_id)
+                if saved_run is None:
+                    raise ValueError(f"main-training run not found: {run_id}")
+                if saved_run["status"] in {"completed", "stopped"}:
+                    raise ValueError(f"main-training run {run_id} is already finished")
+                question_count = saved_run["question_count"]
+                policy = saved_run["agents_policy"] or policy
+                regression_run_id = saved_run.get("regression_run_id")
+                examples = store.get_results(run_id)
+                seen = {item["prompt"] for item in examples}
+                weak_areas = _weak_areas(examples)
 
-            # Steps 1–3: generate questions, answer with the original trainee, and grade.
-            for offset in range(0, config.question_count, config.batch_size):
-                count = min(config.batch_size, config.question_count - offset)
+            def notify(stage: str, status: str, details: Mapping[str, Any] | None = None) -> None:
+                if stage_callback is not None:
+                    stage_callback(stage, status, details)
+
+            def write_baseline() -> None:
+                write_jsonl(
+                    output_dir / "baseline.jsonl",
+                    (
+                        chat_example(
+                            item["prompt"], item["baseline_answer"],
+                            category=item["category"], source="baseline",
+                        )
+                        for item in examples
+                    ),
+                )
+
+            def pause(stage: str, reason: str) -> dict[str, Any]:
+                write_baseline()
+                store.mark_paused(run_id)
+                notify(stage, "paused", {"reason": reason, "run_id": run_id})
+                return {
+                    "paused": True,
+                    "stage": stage,
+                    "run_id": run_id,
+                    "database": str(database),
+                    "output_dir": str(output_dir),
+                    "results": examples,
+                    "passed": False,
+                }
+
+            def expired() -> bool:
+                return deadline is not None and time.time() >= deadline
+
+            notify("generate", "running")
+            while len(examples) < question_count:
+                if expired():
+                    return pause("generate", "window ended during question generation")
+                count = min(config.batch_size, question_count - len(examples))
                 batch = complete_batch(
                     validator_client,
                     validator_messages(
                         build_question_generation_prompt(
                             count,
-                            offset,
+                            len(examples),
                             weak_areas=weak_areas,
                             previous_prompts=[item["prompt"] for item in examples[-32:]],
                             model_name=_model_name(baseline_client),
@@ -520,61 +631,47 @@ def run_main_training(
                 for item in batch:
                     if item["prompt"] in seen:
                         raise ValueError(f"validator generated duplicate prompt: {item['prompt']!r}")
+                    if expired():
+                        return pause("generate", "window ended during baseline answers")
                     seen.add(item["prompt"])
                     baseline_answer = baseline_client.complete(
                         [{"role": "user", "content": item["prompt"]}]
                     )
                     if not baseline_answer.strip():
                         raise ValueError("baseline model returned an empty answer")
-                    verdict = grade_answer(
-                        validator_client,
-                        item,
-                        baseline_answer,
-                        run="baseline",
-                    )
+                    verdict = grade_answer(validator_client, item, baseline_answer, run="baseline")
                     index = len(examples)
                     store.add_baseline_result(run_id, index, item, baseline_answer, verdict)
                     examples.append({**item, "baseline_answer": baseline_answer, "baseline_verdict": verdict})
-                write_jsonl(
-                    output_dir / "baseline.jsonl",
-                    (
-                        chat_example(
-                            item["prompt"],
-                            item["baseline_answer"],
-                            category=item["category"],
-                            source="baseline",
-                        )
-                        for item in examples
-                    ),
-                )
+                    if expired():
+                        return pause("generate", "window ended during baseline grading")
+                write_baseline()
                 weak_areas = _weak_areas(examples)
+            notify("generate", "completed")
 
-            # Steps 4–5: the same trainee answers with AGENTS/RAG, then the validator grades.
+            notify("answer", "running")
             for index, item in enumerate(examples):
-                rag_answer = rag_trainee.complete(
-                    [{"role": "user", "content": item["prompt"]}]
-                )
+                if "candidate_answer" in item:
+                    continue
+                if expired():
+                    return pause("answer", "window ended before AGENTS/RAG answers")
+                rag_answer = rag_trainee.complete([{"role": "user", "content": item["prompt"]}])
                 if not rag_answer.strip():
                     raise ValueError("AGENTS/RAG model returned an empty answer")
-                verdict = grade_answer(
-                    validator_client,
-                    item,
-                    rag_answer,
-                    run="candidate",
-                )
-                store.add_candidate_result(
-                    run_id, index, rag_answer, verdict, rag_trainee.last_evidence
-                )
+                verdict = grade_answer(validator_client, item, rag_answer, run="candidate")
+                store.add_candidate_result(run_id, index, rag_answer, verdict, rag_trainee.last_evidence)
                 examples[index]["candidate_answer"] = rag_answer
                 examples[index]["candidate_verdict"] = verdict
+                if expired():
+                    return pause("answer", "window ended during AGENTS/RAG grading")
+            notify("answer", "completed")
 
             baseline_ratings = [item["baseline_verdict"]["rating"] for item in examples]
             candidate_ratings = [item["candidate_verdict"]["rating"] for item in examples]
             baseline_stats = rating_statistics(baseline_ratings)
             candidate_stats = rating_statistics(candidate_ratings)
             improvement_threshold = (
-                baseline_stats["mean"]
-                + config.improvement_std_dev * baseline_stats["std_dev"]
+                baseline_stats["mean"] + config.improvement_std_dev * baseline_stats["std_dev"]
             )
             improvement_passed = candidate_stats["mean"] >= improvement_threshold
             store.finish_run(
@@ -586,43 +683,72 @@ def run_main_training(
                 threshold=improvement_threshold,
             )
 
-        regression = None
-        overall_passed = improvement_passed
-        if improvement_passed:
-            # Step 6: train only after the AGENTS/RAG improvement gate passes.
-            training_path = output_dir / "train.jsonl"
-            write_jsonl(
-                training_path,
-                (training_example(item, policy) for item in examples),
-            )
-            if training_config is not None:
-                adapter = str(train(replace(training_config, data_path=str(training_path))))
+            regression = None
+            overall_passed = improvement_passed
+            if improvement_passed:
+                training_path = output_dir / "train.jsonl"
+                write_jsonl(
+                    training_path,
+                    (training_example(item, policy) for item in examples),
+                )
+                if training_config is not None:
+                    notify("train", "running")
+                    training = replace(training_config, data_path=str(training_path))
+                    if regression_run_id is not None:
+                        adapter = str(adapter_path(training))
+                        notify("train", "completed", {"resumed": True})
+                    else:
+                        if deadline is None:
+                            adapter = str(train(training))
+                        else:
+                            training_result = train_with_deadline(
+                                training, deadline=deadline, resume=checkpoint_exists(training)
+                            )
+                            if training_result.paused:
+                                return pause("train", "window ended; LoRA checkpoint saved")
+                            adapter = str(training_result.adapter)
+                        notify("train", "completed")
+                else:
+                    notify("train", "completed", {"skipped": True})
 
-            rag_candidate = RagChatClient(candidate_client, retriever, policy=policy)
-            regression = run_capability_workflow(
-                baseline_client,
-                rag_candidate,
-                validator_client,
-                capability_config,
-                database_path=database,
-                regression_std_dev=config.regression_std_dev,
-            )
-            overall_passed = regression["passed"]
-            with MainTrainingStore(database) as store:
+                notify("regression", "running")
+                rag_candidate = RagChatClient(candidate_client, retriever, policy=policy)
+                regression_options: dict[str, Any] = {
+                    "database_path": database,
+                    "regression_std_dev": config.regression_std_dev,
+                }
+                if deadline is not None:
+                    regression_options["deadline"] = deadline
+                if regression_run_id is not None:
+                    regression_options["resume_run_id"] = regression_run_id
+                if stage_callback is not None:
+                    regression_options["stage_callback"] = stage_callback
+                regression = run_capability_workflow(
+                    baseline_client, rag_candidate, validator_client, capability_config,
+                    **regression_options,
+                )
+                regression_run_id = regression["run_id"]
+                if regression.get("paused"):
+                    store.set_regression_run_id(run_id, regression_run_id)
+                    return pause("regression", "window ended; regression progress saved")
                 store.update_regression(run_id, regression)
-        return {
-            "run_id": run_id,
-            "database": str(database),
-            "output_dir": str(output_dir),
-            "results": examples,
-            "baseline": baseline_stats,
-            "candidate": candidate_stats,
-            "improvement_threshold": improvement_threshold,
-            "improvement_passed": improvement_passed,
-            "regression": regression,
-            "passed": overall_passed,
-            "adapter": adapter,
-        }
+                overall_passed = regression["passed"]
+            else:
+                notify("train", "completed", {"skipped": True})
+                notify("regression", "completed", {"skipped": True})
+            return {
+                "run_id": run_id,
+                "database": str(database),
+                "output_dir": str(output_dir),
+                "results": examples,
+                "baseline": baseline_stats,
+                "candidate": candidate_stats,
+                "improvement_threshold": improvement_threshold,
+                "improvement_passed": improvement_passed,
+                "regression": regression,
+                "passed": overall_passed,
+                "adapter": adapter,
+            }
     except Exception:
         if run_id is not None:
             with MainTrainingStore(database) as store:

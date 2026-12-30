@@ -230,6 +230,87 @@ class MainTrainingTests(unittest.TestCase):
                 status = connection.execute("SELECT status FROM main_training_runs").fetchone()[0]
             self.assertEqual(status, "stopped")
 
+    def test_paused_run_resumes_same_sqlite_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "results.sqlite3"
+            config = MainTrainingConfig(
+                question_count=1, batch_size=1, database=str(database),
+                output_dir=str(root / "output"),
+            )
+            item = {"prompt": "p", "answer": "a", "category": "history"}
+            with patch("wikitron.main_training.complete_batch", return_value=[item]), patch(
+                "wikitron.main_training.grade_answer", return_value=verdict(60)
+            ), patch("wikitron.main_training.time.time", side_effect=[0, 0, 0, 100]):
+                paused = run_main_training(
+                    FakeClient("baseline", "base"), FakeClient("candidate", "candidate"),
+                    FakeValidator(), FakeRetriever(), config,
+                    agents_policy="Doubt everything", deadline=100,
+                )
+            self.assertTrue(paused["paused"])
+            self.assertEqual(paused["stage"], "answer")
+            with patch("wikitron.main_training.grade_answer", return_value=verdict(90)), patch(
+                "wikitron.main_training.run_capability_workflow",
+                return_value={"run_id": 99, "passed": True, "threshold": 60},
+            ):
+                finished = run_main_training(
+                    FakeClient("baseline", "base", rag_answer="rag"),
+                    FakeClient("candidate", "candidate", rag_answer="rag"),
+                    FakeValidator(), FakeRetriever(), config,
+                    agents_policy="Doubt everything", resume_run_id=paused["run_id"],
+                )
+            self.assertEqual(finished["run_id"], paused["run_id"])
+            self.assertTrue(finished["passed"])
+            with sqlite3.connect(database) as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM main_training_runs").fetchone()[0], 1)
+                self.assertEqual(
+                    connection.execute("SELECT candidate_answer FROM main_training_results").fetchone()[0],
+                    "rag",
+                )
+
+    def test_regression_resume_does_not_retrain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "results.sqlite3"
+            config = MainTrainingConfig(
+                question_count=1, batch_size=1, database=str(database),
+                output_dir=str(root / "output"),
+            )
+            model = root / "model.gguf"
+            trainer = root / "trainer"
+            model.write_text("model", encoding="utf-8")
+            trainer.write_text("trainer", encoding="utf-8")
+            training_config = TrainingConfig(
+                model_path=str(model), trainer_path=str(trainer),
+                output_prefix=str(root / "adapter"),
+            )
+            item = {"prompt": "p", "answer": "a", "category": "history"}
+            with patch("wikitron.main_training.complete_batch", return_value=[item]), patch(
+                "wikitron.main_training.grade_answer", side_effect=[verdict(60), verdict(90)]
+            ), patch("wikitron.main_training.train", return_value=Path("adapter")), patch(
+                "wikitron.main_training.run_capability_workflow",
+                return_value={"run_id": 99, "paused": True},
+            ):
+                paused = run_main_training(
+                    FakeClient("baseline", "base"), FakeClient("candidate", "candidate", rag_answer="rag"),
+                    FakeValidator(), FakeRetriever(), config,
+                    training_config=training_config, agents_policy="Doubt everything",
+                )
+            self.assertEqual(paused["stage"], "regression")
+            with patch("wikitron.main_training.train") as train_run, patch(
+                "wikitron.main_training.run_capability_workflow",
+                return_value={"run_id": 99, "passed": True, "threshold": 60},
+            ) as regression_run:
+                finished = run_main_training(
+                    FakeClient("baseline", "base"), FakeClient("candidate", "candidate", rag_answer="rag"),
+                    FakeValidator(), FakeRetriever(), config,
+                    training_config=training_config, agents_policy="Doubt everything",
+                    resume_run_id=paused["run_id"],
+                )
+            self.assertTrue(finished["passed"])
+            train_run.assert_not_called()
+            self.assertEqual(regression_run.call_args.kwargs["resume_run_id"], 99)
+
     def test_config_update_is_idempotent_and_preserves_other_sections(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.toml"
