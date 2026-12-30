@@ -205,7 +205,7 @@ pyenv exec python -m wikitron publish \
   --benchmark-dir artifacts/prepublish
 ```
 
-Use `--rag-file rag/small/input/wikipedia.jsonl` instead of `--rag-workspace` to include the RAG source directly. Add `--dry-run` to stage the package without uploading, or `--private` to create a private Hub repository. The package contains the LoRA adapter, exact RAG installer/manifest, training and testing prompts and JSONL data, baseline-versus-candidate metrics, capability regression results, pre-publish benchmark results and graphs, `AGENTS.md`, a model card, license, and Hugging Face LFS attributes. The chosen model name and input checkpoint are recorded in the model card and `package-manifest.json`. The base GGUF checkpoint and credentials are not included.
+Use `--rag-file rag/small/input/wikipedia.jsonl` instead of `--rag-workspace` to include the RAG source directly. Add `--dry-run` to stage the package without uploading, or `--private` to create a private Hub repository. The package contains the LoRA adapter, exact RAG installer/manifest, training and testing prompts and JSONL data, baseline-versus-candidate metrics, capability regression results, pre-publish benchmark results and graphs, `AGENTS.md`, a model card, license, and Hugging Face LFS attributes. The chosen model name and input checkpoint are recorded in the model card and `package-manifest.json`. The package uses the AGENTS policy snapshot stored with the run. The base GGUF checkpoint and credentials are not included.
 
 ## Wikipedia GraphRAG
 

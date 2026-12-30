@@ -171,14 +171,14 @@ class MainTrainingTests(unittest.TestCase):
             self.assertNotEqual(training_rows[0]["messages"][-1]["content"], "reference one")
             with sqlite3.connect(database) as connection:
                 run = connection.execute(
-                    "SELECT status, passed, regression_run_id, regression_passed "
-                    "FROM main_training_runs"
+                    "SELECT status, passed, regression_run_id, regression_passed, "
+                    "candidate_model, agents_policy FROM main_training_runs"
                 ).fetchone()
                 rows = connection.execute(
                     "SELECT baseline_rating, candidate_rating, candidate_evidence_json "
                     "FROM main_training_results ORDER BY prompt_index"
                 ).fetchall()
-            self.assertEqual(run, ("completed", 1, 99, 1))
+            self.assertEqual(run, ("completed", 1, 99, 1, "candidate", "Doubt everything"))
             self.assertEqual([row[:2] for row in rows], [(60, 90), (80, 100)])
             self.assertTrue(all(row[2] for row in rows))
             self.assertTrue((root / "output" / "baseline.jsonl").exists())

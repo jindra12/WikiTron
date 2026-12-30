@@ -267,7 +267,8 @@ class MainTrainingStore:
                 improvement_threshold REAL,
                 regression_run_id INTEGER,
                 regression_threshold REAL,
-                regression_passed INTEGER
+                regression_passed INTEGER,
+                agents_policy TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS main_training_results (
                 run_id INTEGER NOT NULL,
@@ -305,15 +306,16 @@ class MainTrainingStore:
         baseline_model: str,
         candidate_model: str,
         validator_model: str,
+        agents_policy: str = "",
     ) -> int:
         assert self.connection is not None
         cursor = self.connection.execute(
             """
             INSERT INTO main_training_runs
-                (question_count, baseline_model, candidate_model, validator_model, status)
-            VALUES (?, ?, ?, ?, 'running')
+                (question_count, baseline_model, candidate_model, validator_model, status, agents_policy)
+            VALUES (?, ?, ?, ?, 'running', ?)
             """,
-            (question_count, baseline_model, candidate_model, validator_model),
+            (question_count, baseline_model, candidate_model, validator_model, agents_policy),
         )
         self.connection.commit()
         return int(cursor.lastrowid)
@@ -490,8 +492,9 @@ def run_main_training(
             run_id = store.start_run(
                 question_count=config.question_count,
                 baseline_model=_model_name(baseline_client),
-                candidate_model=_model_name(baseline_client),
+                candidate_model=_model_name(candidate_client),
                 validator_model=_model_name(validator_client),
+                agents_policy=policy,
             )
             examples: list[dict[str, Any]] = []
             seen: set[str] = set()

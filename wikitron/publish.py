@@ -376,7 +376,9 @@ def build_package(
     benchmarks = _resolve(benchmark_dir) if benchmark_dir is not None else None
     if benchmarks is not None and not benchmarks.is_dir():
         raise ValueError(f"benchmark directory not found: {benchmarks}")
-    policy = agents_policy or (_root() / "AGENTS.md").read_text(encoding="utf-8").strip()
+    policy = agents_policy or run.get("agents_policy", "") or (
+        _root() / "AGENTS.md"
+    ).read_text(encoding="utf-8").strip()
     if not policy:
         raise ValueError("AGENTS policy cannot be empty")
 

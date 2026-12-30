@@ -14,7 +14,7 @@ from wikitron.publish import _load_passed_run, build_package, publish_package, v
 
 
 class PublishTests(unittest.TestCase):
-    def _database(self, path: Path) -> int:
+    def _database(self, path: Path, agents_policy: str = "") -> int:
         with CapabilityStore(path) as store:
             regression_id = store.start_run(
                 capabilities="coding", baseline_model="base", candidate_model="candidate",
@@ -33,7 +33,7 @@ class PublishTests(unittest.TestCase):
         with MainTrainingStore(path) as store:
             run_id = store.start_run(
                 question_count=1, baseline_model="base", candidate_model="base",
-                validator_model="validator",
+                validator_model="validator", agents_policy=agents_policy,
             )
             item = {"prompt": "question", "answer": "reference", "category": "history"}
             store.add_baseline_result(
@@ -76,7 +76,7 @@ class PublishTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             database = root / "results.sqlite3"
-            run_id = self._database(database)
+            run_id = self._database(database, agents_policy="Stored AGENTS policy")
             adapter = root / "adapter.lora.gguf"
             adapter.write_bytes(b"adapter")
             workspace = self._workspace(root)
@@ -87,7 +87,7 @@ class PublishTests(unittest.TestCase):
             result = build_package(
                 repo_id="jindra12/WikiTron-Test", adapter_path=adapter, database_path=database,
                 output_dir=root / "out", rag_config=self._config(root), rag_workspace=workspace,
-                run_id=run_id, agents_policy="Doubt everything", base_model="org/base",
+                run_id=run_id, base_model="org/base",
                 model_name="jindra12/Custom-WikiTron", input_model="models/custom.gguf",
                 benchmark_dir=benchmarks,
             )
@@ -107,6 +107,7 @@ class PublishTests(unittest.TestCase):
             self.assertIn('base_model: "org/base"', card)
             self.assertIn("# jindra12/Custom-WikiTron", card)
             self.assertIn("models/custom.gguf", card)
+            self.assertEqual((package / "AGENTS.md").read_text().strip(), "Stored AGENTS policy")
             self.assertTrue((package / "benchmarks/benchmark-results.json").is_file())
             self.assertTrue((package / "benchmarks/aa-omniscience.svg").is_file())
             manifest = json.loads((package / "package-manifest.json").read_text())
