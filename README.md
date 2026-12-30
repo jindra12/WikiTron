@@ -45,6 +45,32 @@ pyenv exec python -m pip install -e .
 
 Run the tests with `pyenv exec python -m unittest discover -s tests -v`.
 
+## Managed GraphRAG process
+
+The existing `init-rag` command prepares the Wikipedia files and GraphRAG settings. Use
+`scripts/graphrag-control.py` to run and control the indexing process without manual
+`SIGSTOP`/`SIGCONT` commands:
+
+```bash
+# Prepare a workspace without starting the index, if needed.
+pyenv exec python -m wikitron init-rag --size large --skip-index
+
+pyenv exec python scripts/graphrag-control.py --workspace rag/large start
+pyenv exec python scripts/graphrag-control.py --workspace rag/large status
+pyenv exec python scripts/graphrag-control.py --workspace rag/large stop
+pyenv exec python scripts/graphrag-control.py --workspace rag/large restart
+# refresh is an alias for restart.
+pyenv exec python scripts/graphrag-control.py --workspace rag/large refresh
+```
+
+The controller runs the existing GraphRAG command in a new process group. It stores the
+job payload, PID/state, result, and `process.log` in the selected `rag/` workspace on SSD;
+it does not use `/tmp` for persistent process state. `stop` terminates the managed process
+group, while `restart`/`refresh` starts a fresh indexing run using the existing workspace.
+Downloaded dumps, converted input, settings, output, and logs remain available for the next
+run. The script loads API credentials from the repository and workspace `.env` files without
+writing them to the process metadata.
+
 ## Training application
 
 The training application uses the Python standard library at runtime; validator setup uses the OpenAI Python SDK. Copy `config.example.toml` to `config.toml` to adjust the model endpoints, model IDs, dataset sizes, and paths. The configuration covers the trainee, a separate verifier, vector-RAG retrieval, and trainer resource limits. Set `verifier_command` to use an external verifier command instead of the verifier chat model.
