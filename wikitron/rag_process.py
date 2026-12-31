@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from .progress import make_progress, read_progress_log, write_progress
+from .progress import load_progress, make_progress, read_progress_log, write_progress
 
 STATE_VERSION = 1
 STATE_FILENAME = "process.json"
@@ -132,6 +132,7 @@ def start_job(
     if _running(existing):
         raise RagProcessError(f"RAG process is already running with PID {existing['pid']}")
     workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "progress.json").unlink(missing_ok=True)
     run_id = uuid.uuid4().hex
     job_path = workspace / f"process-{run_id}.json"
     command = [str(job_path) if item == "{job}" else item for item in command]
@@ -273,7 +274,15 @@ def progress_job(workspace: Path) -> dict:
     workspace = Path(workspace).resolve()
     state = status_job(workspace)
     status = state.get("status", "unknown")
-    report = read_progress_log(log_path(workspace)) or make_progress("graphrag", "index", status)
+    log_report = read_progress_log(log_path(workspace))
+    try:
+        report = load_progress(workspace / "progress.json")
+    except (OSError, ValueError):
+        report = log_report or make_progress("graphrag", "index", status)
+    if log_report is not None and not report.get("total"):
+        report["completed"] = log_report["completed"]
+        report["total"] = log_report["total"]
+        report["percent"] = log_report["percent"]
     report["status"] = status
     report["process"] = {
         "pid": state.get("pid"),

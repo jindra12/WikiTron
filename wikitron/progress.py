@@ -48,6 +48,23 @@ def make_progress(
     return payload
 
 
+def make_workflow_progress(names: list[str], completed: set[str]) -> dict[str, Any] | None:
+    """Describe pipeline completion separately from the active workflow's items."""
+
+    if not names:
+        return None
+    completed_names = [name for name in names if name in completed]
+    pending_names = [name for name in names if name not in completed]
+    total = len(names)
+    return {
+        "completed": len(completed_names),
+        "total": total,
+        "percent": round(100.0 * len(completed_names) / total, 2),
+        "completed_workflows": completed_names,
+        "pending_workflows": pending_names,
+    }
+
+
 def write_progress(path: str | Path, payload: Mapping[str, Any]) -> Path:
     """Atomically replace a progress report, including for concurrent readers."""
 
@@ -126,14 +143,21 @@ def format_progress(payload: Mapping[str, Any]) -> str:
     completed = payload.get("completed")
     total = payload.get("total")
     prefix = f"{component} {stage} ({status})"
+    pipeline = payload.get("pipeline")
+    pipeline_suffix = ""
+    if isinstance(pipeline, dict) and pipeline.get("total"):
+        pipeline_suffix = (
+            f"; pipeline {pipeline.get('percent', 0)}% "
+            f"({pipeline.get('completed', 0)}/{pipeline.get('total', 0)} workflows)"
+        )
     if completed is not None and total is not None and total:
         percent = payload.get("percent")
         if percent is None:
             percent = round(100.0 * float(completed) / float(total), 2)
-        return f"{prefix}: {completed}/{total} ({percent}%)"
+        return f"{prefix}: {completed}/{total} ({percent}%){pipeline_suffix}"
     if completed is not None:
-        return f"{prefix}: {completed} completed"
-    return prefix
+        return f"{prefix}: {completed} completed{pipeline_suffix}"
+    return f"{prefix}{pipeline_suffix}"
 
 
 class ProgressReporter:

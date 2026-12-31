@@ -133,6 +133,7 @@ class GraphRAGRecoveryTests(unittest.TestCase):
                 remaining,
                 ["create_base_text_units", "extract_graph", "generate_text_embeddings"],
             )
+            self.assertNotIn("create_base_text_units", restarted.completed)
 
     def test_signature_preserves_concurrency_tuning_but_invalidates_input_changes(self):
         with tempfile.TemporaryDirectory() as directory:

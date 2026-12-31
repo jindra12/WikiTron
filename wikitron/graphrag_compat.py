@@ -202,6 +202,8 @@ class RecoverablePipeline:
         self._pipeline = pipeline
         self._recovery = recovery
         self._output_dir = output_dir
+        self._discard_missing_legacy_outputs()
+        self._recovery.persist()
 
     def names(self) -> list[str]:
         return self._pipeline.names()
@@ -214,6 +216,12 @@ class RecoverablePipeline:
             if name in self._recovery.completed and self._outputs_present(name):
                 continue
             yield name, self._recovering(name, workflow)
+
+    def _discard_missing_legacy_outputs(self) -> None:
+        for name in list(self._recovery.legacy_completed):
+            if not self._outputs_present(name):
+                self._recovery.stages.pop(name, None)
+                self._recovery.legacy_completed.discard(name)
 
     def _outputs_present(self, name: str) -> bool:
         if name not in self._recovery.legacy_completed or self._output_dir is None:
@@ -354,34 +362,98 @@ def install_progress_compat() -> None:
     if workspace is None:
         return
 
-    from .progress import ProgressReporter
+    from .progress import ProgressReporter, make_progress, make_workflow_progress
 
     reporter = ProgressReporter(workspace / "progress.json", "graphrag")
+    pipeline_names: list[str] = []
+    completed_stages: set[str] = set()
+    current_stage = "index"
+    stage_completed: int | None = None
+    stage_total: int | None = None
+
+    def write(
+        stage: str,
+        status: str,
+        completed: int | None = None,
+        total: int | None = None,
+        **details: Any,
+    ) -> None:
+        payload = make_progress(
+            "graphrag", stage, status, completed=completed, total=total, **details
+        )
+        pipeline = make_workflow_progress(pipeline_names, completed_stages)
+        if pipeline is not None:
+            payload["pipeline"] = pipeline
+        reporter.write(payload)
 
     class PersistentConsoleWorkflowCallbacks(base):  # type: ignore[misc,valid-type]
         def pipeline_start(self, names: list[str]) -> None:
+            nonlocal pipeline_names, completed_stages, current_stage, stage_completed, stage_total
             super().pipeline_start(names)
+            pipeline_names = list(names)
             recovery = GraphRAGRecovery(workspace)
-            for name in names:
-                if name in recovery.completed:
-                    reporter.update(name, "completed", completed=1, total=1)
+            completed_stages = set(recovery.completed)
+            current_stage = next(
+                (name for name in pipeline_names if name not in completed_stages), "pipeline"
+            )
+            stage_completed = None
+            stage_total = None
+            if pipeline_names and not (set(pipeline_names) - completed_stages):
+                write(
+                    "pipeline",
+                    "completed",
+                    completed=len(pipeline_names),
+                    total=len(pipeline_names),
+                )
+            else:
+                write(current_stage, "running")
 
         def workflow_start(self, name: str, instance: Any) -> None:
+            nonlocal current_stage, stage_completed, stage_total
             super().workflow_start(name, instance)
-            reporter.write({"component": "graphrag", "stage": name, "status": "running", "completed": 0})
+            current_stage = name
+            stage_completed = 0
+            stage_total = None
+            write(name, "running", completed=0)
 
         def progress(self, progress: Any) -> None:
+            nonlocal stage_completed, stage_total
             super().progress(progress)
-            reporter.update(
-                "index",
-                completed=progress.completed_items,
-                total=progress.total_items,
+            stage_completed = progress.completed_items
+            stage_total = progress.total_items
+            write(
+                current_stage,
+                "running",
+                completed=stage_completed,
+                total=stage_total,
                 description=progress.description,
             )
 
         def workflow_end(self, name: str, instance: Any) -> None:
+            nonlocal completed_stages, stage_completed, stage_total
             super().workflow_end(name, instance)
-            reporter.update(name, "completed")
+            completed_stages.add(name)
+            if stage_total is not None and stage_total > 0:
+                stage_completed = stage_total
+            else:
+                stage_completed = 1
+                stage_total = 1
+            write(name, "completed", completed=stage_completed, total=stage_total)
+
+        def pipeline_end(self, results: list[Any]) -> None:
+            nonlocal completed_stages
+            super().pipeline_end(results)
+            completed_stages.update(pipeline_names)
+            write(
+                "pipeline",
+                "completed",
+                completed=len(pipeline_names),
+                total=len(pipeline_names),
+            )
+
+        def pipeline_error(self, error: BaseException) -> None:
+            super().pipeline_error(error)
+            write(current_stage, "failed", completed=stage_completed, total=stage_total, error=str(error))
 
     PersistentConsoleWorkflowCallbacks._wikitron_progress_compat = True
     index_cli.ConsoleWorkflowCallbacks = PersistentConsoleWorkflowCallbacks

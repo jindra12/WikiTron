@@ -70,15 +70,38 @@ it does not use `/tmp` for persistent process state. `stop` terminates the manag
 group, while `restart`/`refresh` starts a fresh indexing run using the existing workspace.
 Downloaded dumps, converted input, settings, output, and logs remain available for the next
 run. The script loads API credentials from the repository and workspace `.env` files without
-writing them to the process metadata. `progress` reads the latest GraphRAG console counters and
-writes an atomic `progress.json` report in the workspace.
+writing them to the process metadata. `progress` reads the workflow report (or raw console
+counters for older runs) and writes an atomic `progress.json` report in the workspace.
 
 GraphRAG uses `concurrent_requests: 3` to stay below the router's request limit. The compatibility
 runner writes an atomic `recovery.json` checkpoint after every workflow. `restart` and `refresh`
 skip completed workflows and rerun only the interrupted stage; GraphRAG's file cache remains
 enabled so completed LLM calls in that stage are reused. Existing `output/stats.json` checkpoints
 are also recognized when their output tables are present. Changing the input, indexing method, or
-model settings invalidates the checkpoint, while changing only concurrency preserves it.
+model settings invalidates the checkpoint, while changing only concurrency preserves it. A new
+managed run clears the stale `progress.json` report but retains `recovery.json`, output tables,
+and the LLM cache.
+
+### GraphRAG progress and context windows
+
+`progress.json` reports two different levels of progress. The top-level `completed`, `total`, and
+`percent` fields describe items in the active workflow, such as `extract_graph`. The nested
+`pipeline` object records completed workflows and `pipeline.percent` is a stage-count estimate,
+not a weighted measure of LLM work. For example, three completed workflows out of ten is 30%
+pipeline progress even when extraction is only 0.06% through its items. A workflow reaching 100%
+therefore does **not** mean the whole RAG index is complete: every workflow, including embeddings,
+must finish. The managed `progress` command preserves this workflow report and adds the current
+process state; older runs without a JSON report fall back to the raw log counter.
+
+GraphRAG chunking and the chat model's context window are separate settings. The large workspace
+uses 1,200-token chunks with 100-token overlap. A synthetic 1,200-token chunk formats to about
+2,936 tokens with the current extraction prompt. Among the 141 cached extraction responses
+available during recovery, the largest observed request used 4,682 prompt tokens and 17,901 total
+tokens; these are observations from existing calls, not a guarantee for every future prompt.
+
+The Oracle Chonk launcher configures 524,288 tokens, while the pinned model card and `params.json`
+describe a 1,048,576-token native window. Thus 512K is a serving choice for Chonk's general
+conversations, not a requirement for GraphRAG. Recovery did not change the serving configuration.
 
 ## Progress reports
 
@@ -91,12 +114,16 @@ pyenv exec python -m wikitron progress --file rag/large/progress.json
 pyenv exec python -m wikitron progress --file artifacts/batch/trainer.log
 ```
 
-GraphRAG writes `progress.json` in its workspace. Batch and combined-pipeline runs write it beside
-`state.json` in their output directory. Capability runs write `<database>.progress.json`, main
-training writes `progress.json` under its output directory, and LoRA writes
-`<output-prefix>.progress.json` plus `<output-prefix>.trainer.log`. Dataset generation and
-evaluation use the corresponding output directory or evaluation-output sidecar. These files are
-gitignored and remain available after paused, stopped, or completed runs.
+| Worker | Progress artifact |
+| --- | --- |
+| GraphRAG | `progress.json` in its workspace |
+| Batch and combined pipelines | `progress.json` beside `state.json` in the output directory |
+| Capability/question generation and regression | `<database>.progress.json` |
+| Main validator-driven training (the large question set) | `progress.json` under its output directory |
+| LoRA training | `<output-prefix>.progress.json` plus `<output-prefix>.trainer.log` |
+| Dataset generation and evaluation | Corresponding output directory or evaluation-output sidecar |
+
+These files are gitignored and remain available after paused, stopped, or completed runs.
 
 ## Training application
 
