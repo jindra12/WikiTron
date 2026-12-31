@@ -73,6 +73,13 @@ run. The script loads API credentials from the repository and workspace `.env` f
 writing them to the process metadata. `progress` reads the latest GraphRAG console counters and
 writes an atomic `progress.json` report in the workspace.
 
+GraphRAG uses `concurrent_requests: 3` to stay below the router's request limit. The compatibility
+runner writes an atomic `recovery.json` checkpoint after every workflow. `restart` and `refresh`
+skip completed workflows and rerun only the interrupted stage; GraphRAG's file cache remains
+enabled so completed LLM calls in that stage are reused. Existing `output/stats.json` checkpoints
+are also recognized when their output tables are present. Changing the input, indexing method, or
+model settings invalidates the checkpoint, while changing only concurrency preserves it.
+
 ## Progress reports
 
 WikiTron workers share the same JSON progress format: component, stage, status, completed/total

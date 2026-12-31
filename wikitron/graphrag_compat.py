@@ -1,12 +1,248 @@
-"""Run GraphRAG without nested raw data for WikiTron's flat JSONL documents."""
+"""Run GraphRAG with WikiTron compatibility and persistent stage recovery."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import sys
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 _STANDARD_FIELDS = {"id", "title", "text", "creation_date"}
+_RECOVERY_VERSION = 1
+_RECOVERY_FILENAME = "recovery.json"
+_WORKFLOW_OUTPUTS = {
+    "load_input_documents": ("documents",),
+    "create_base_text_units": ("documents", "text_units"),
+    "create_final_documents": ("documents",),
+    "extract_graph": ("entities", "relationships"),
+    "finalize_graph": ("entities", "relationships"),
+    "extract_covariates": ("covariates",),
+    "create_communities": ("entities", "communities"),
+    "create_final_text_units": ("text_units", "entities", "relationships"),
+    "create_community_reports": ("community_reports",),
+    "extract_graph_nlp": ("entities", "relationships"),
+    "prune_graph": ("entities", "relationships"),
+    "create_community_reports_text": ("community_reports",),
+}
+
+
+def _timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _write_recovery_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump(payload, handle, ensure_ascii=False, indent=2, default=str)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+class GraphRAGRecovery:
+    """Persist workflow checkpoints without relying on process memory."""
+
+    def __init__(
+        self,
+        workspace: Path,
+        output_dir: Path | None = None,
+        signature: str | None = None,
+    ):
+        self.workspace = Path(workspace)
+        self.output_dir = Path(output_dir) if output_dir is not None else self.workspace / "output"
+        self.path = self.workspace / _RECOVERY_FILENAME
+        self.signature = signature
+        self.stages: dict[str, dict[str, Any]] = {}
+        self.legacy_completed: set[str] = set()
+        self.active: str | None = None
+        self.error: str | None = None
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self._load_legacy_stats()
+            return
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"could not read GraphRAG recovery state {self.path}: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError(f"unsupported GraphRAG recovery state: {self.path}")
+        if payload.get("version") != _RECOVERY_VERSION or not isinstance(payload.get("stages"), dict):
+            raise RuntimeError(f"unsupported GraphRAG recovery state: {self.path}")
+        if self.signature is not None and payload.get("signature") != self.signature:
+            self.stages = {}
+            self.legacy_completed = set()
+            self.active = None
+            self.error = None
+            self._save()
+            return
+        self.stages = {
+            str(name): dict(value)
+            for name, value in payload["stages"].items()
+            if isinstance(value, dict)
+        }
+        self.legacy_completed = {
+            name
+            for name, value in self.stages.items()
+            if value.get("source") == "stats.json"
+        }
+        self.active = payload.get("active") if isinstance(payload.get("active"), str) else None
+        self.error = payload.get("error") if isinstance(payload.get("error"), str) else None
+
+    def _load_legacy_stats(self) -> None:
+        try:
+            stats = json.loads((self.output_dir / "stats.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(stats, dict):
+            return
+        workflows = stats.get("workflows", {})
+        if not isinstance(workflows, dict):
+            return
+        self.legacy_completed = {
+            name
+            for name in workflows
+            if isinstance(name, str) and name in _WORKFLOW_OUTPUTS
+        }
+        self.stages = {
+            name: {"status": "completed", "source": "stats.json"}
+            for name in self.legacy_completed
+        }
+
+    @property
+    def completed(self) -> set[str]:
+        return {
+            name
+            for name, value in self.stages.items()
+            if value.get("status") == "completed"
+        }
+
+    def persist(self) -> None:
+        self._save()
+
+    def _save(self) -> None:
+        _write_recovery_json(
+            self.path,
+            {
+                "version": _RECOVERY_VERSION,
+                "workspace": str(self.workspace),
+                "signature": self.signature,
+                "stages": self.stages,
+                "active": self.active,
+                "error": self.error,
+                "updated_at": _timestamp(),
+            },
+        )
+
+    def start(self, name: str) -> None:
+        self.active = name
+        self.error = None
+        self.stages[name] = {"status": "running", "updated_at": _timestamp()}
+        self._save()
+
+    def complete(self, name: str) -> None:
+        self.stages[name] = {"status": "completed", "updated_at": _timestamp()}
+        self.active = None
+        self.error = None
+        self._save()
+
+    def fail(self, name: str, error: BaseException) -> None:
+        self.stages[name] = {
+            "status": "failed",
+            "error": str(error),
+            "updated_at": _timestamp(),
+        }
+        self.active = None
+        self.error = str(error)
+        self._save()
+
+
+async def _persist_context(context: Any) -> None:
+    storage = getattr(context, "output_storage", None)
+    state = getattr(context, "state", None)
+    if storage is None or not isinstance(state, dict):
+        return
+    additional = state.pop("additional_context", None)
+    try:
+        blob = json.dumps(state, indent=4, ensure_ascii=False, default=str)
+    finally:
+        if additional is not None:
+            state["additional_context"] = additional
+    await storage.set("context.json", blob)
+
+
+class RecoverablePipeline:
+    """Skip completed workflows and checkpoint every workflow that runs."""
+
+    def __init__(
+        self,
+        pipeline: Any,
+        recovery: GraphRAGRecovery,
+        output_dir: Path | None = None,
+    ):
+        self._pipeline = pipeline
+        self._recovery = recovery
+        self._output_dir = output_dir
+
+    def names(self) -> list[str]:
+        return self._pipeline.names()
+
+    def remove(self, name: str) -> None:
+        self._pipeline.remove(name)
+
+    def run(self):
+        for name, workflow in self._pipeline.run():
+            if name in self._recovery.completed and self._outputs_present(name):
+                continue
+            yield name, self._recovering(name, workflow)
+
+    def _outputs_present(self, name: str) -> bool:
+        if name not in self._recovery.legacy_completed or self._output_dir is None:
+            return True
+        tables = _WORKFLOW_OUTPUTS.get(name)
+        if tables is None:
+            return True
+        for table in tables:
+            path = self._output_dir / f"{table}.parquet"
+            try:
+                if not path.is_file() or path.stat().st_size == 0:
+                    return False
+            except OSError:
+                return False
+        return True
+
+    def _recovering(self, name: str, workflow: Any):
+        async def run(config: Any, context: Any):
+            self._recovery.start(name)
+            try:
+                result = await workflow(config, context)
+                await _persist_context(context)
+            except Exception as exc:
+                self._recovery.fail(name, exc)
+                raise
+            self._recovery.complete(name)
+            return result
+
+        return run
 
 
 def _drop_flat_raw_data(documents: list[Any]) -> list[Any]:
@@ -43,6 +279,69 @@ def _workspace_from_argv() -> Path | None:
     return None
 
 
+def _recovery_signature(workspace: Path, method: Any) -> str:
+    settings_path = workspace / "settings.yaml"
+    try:
+        settings = "\n".join(
+            line
+            for line in settings_path.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("concurrent_requests:")
+        )
+    except OSError:
+        settings = ""
+    input_path = workspace / "input" / "wikipedia.jsonl"
+    try:
+        stat = input_path.stat()
+        input_signature = [stat.st_size, stat.st_mtime_ns]
+    except OSError:
+        input_signature = None
+    payload = {
+        "method": getattr(method, "value", str(method)),
+        "settings": settings,
+        "input": input_signature,
+    }
+    encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _output_directory(workspace: Path, config: Any) -> Path | None:
+    storage = getattr(config, "output_storage", None)
+    if storage is None or getattr(storage, "type", None) != "file":
+        return None
+    base_dir = Path(getattr(storage, "base_dir", None) or "output")
+    return base_dir if base_dir.is_absolute() else workspace / base_dir
+
+
+def install_recovery_compat() -> None:
+    """Resume completed GraphRAG workflows after a crash or reboot."""
+
+    workspace = _workspace_from_argv()
+    if workspace is None:
+        return
+
+    from graphrag.config.enums import IndexingMethod
+    from graphrag.index.workflows.factory import PipelineFactory
+
+    if getattr(PipelineFactory, "_wikitron_recovery_compat", False):
+        return
+    original = PipelineFactory.create_pipeline
+
+    def create_pipeline(cls: Any, config: Any, method: Any = IndexingMethod.Standard):
+        pipeline = original(config, method)
+        output_dir = _output_directory(workspace, config)
+        recovery = GraphRAGRecovery(
+            workspace,
+            output_dir,
+            _recovery_signature(workspace, method),
+        )
+        if recovery.stages:
+            recovery.persist()
+        return RecoverablePipeline(pipeline, recovery, output_dir)
+
+    PipelineFactory.create_pipeline = classmethod(create_pipeline)
+    PipelineFactory._wikitron_recovery_compat = True
+
+
 def install_progress_compat() -> None:
     """Persist GraphRAG's console progress alongside its workspace state."""
 
@@ -60,6 +359,13 @@ def install_progress_compat() -> None:
     reporter = ProgressReporter(workspace / "progress.json", "graphrag")
 
     class PersistentConsoleWorkflowCallbacks(base):  # type: ignore[misc,valid-type]
+        def pipeline_start(self, names: list[str]) -> None:
+            super().pipeline_start(names)
+            recovery = GraphRAGRecovery(workspace)
+            for name in names:
+                if name in recovery.completed:
+                    reporter.update(name, "completed", completed=1, total=1)
+
         def workflow_start(self, name: str, instance: Any) -> None:
             super().workflow_start(name, instance)
             reporter.write({"component": "graphrag", "stage": name, "status": "running", "completed": 0})
@@ -84,6 +390,7 @@ def install_progress_compat() -> None:
 def main() -> None:
     install_flat_jsonl_compat()
     install_progress_compat()
+    install_recovery_compat()
     from graphrag.cli.main import app
 
     app()
