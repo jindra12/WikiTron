@@ -67,6 +67,14 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 TrainingConfig(**values).validate()
 
+    def test_null_optional_clients_are_accepted(self):
+        settings = Settings.from_dict({
+            "capabilities": {"baseline": None, "candidate": None},
+            "main_training": {"baseline": None, "candidate": None},
+        })
+        self.assertIsNone(settings.capabilities.baseline)
+        self.assertIsNone(settings.main_training.candidate)
+
     def test_unknown_settings_are_rejected(self):
         with self.assertRaises(ValueError):
             ClientConfig.from_dict({"unknown": 1})

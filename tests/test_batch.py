@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
-from wikitron.batch import BatchError, next_window, parse_duration, run_batch
+from wikitron.batch import BatchError, next_window, parse_duration, pause_saved_batch, run_batch
 from wikitron.config import Settings, TrainingConfig
 from wikitron.training import TrainingRunResult, train_with_deadline
 
@@ -50,6 +50,11 @@ class BatchTests(unittest.TestCase):
                 trainer.call_args.kwargs["deadline"],
                 datetime(2026, 1, 1, 13, 0, tzinfo=ZoneInfo("Europe/Prague")).timestamp(),
             )
+            state["status"] = "running"
+            (Path(directory) / "state.json").write_text(json.dumps(state))
+            paused = pause_saved_batch(Path(directory), {"reason": "test stop"})
+            self.assertEqual(paused["status"], "paused")
+            self.assertEqual(paused["window"], state["window"])
 
     def test_clock_window_waits_without_starting_pipeline(self):
         with tempfile.TemporaryDirectory() as directory, patch(

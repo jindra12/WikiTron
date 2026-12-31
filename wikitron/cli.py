@@ -30,9 +30,13 @@ from .schedules import (
     get_schedule,
     list_schedules,
     remove_schedule,
+    restart_schedule,
     run_due_schedules,
+    schedule_status,
+    stop_schedule,
     update_schedule,
 )
+from .rag_process import RagProcessError
 from .training import adapter_path, train
 from .verifiers import ChatVerifier, CommandVerifier
 
@@ -193,6 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
     schedule_add.add_argument("--name", required=True)
     _add_schedule_timing_options(schedule_add)
     _add_pipeline_options(schedule_add, schedule=True)
+    schedule_add.add_argument("--managed", action=argparse.BooleanOptionalAction, default=True)
     schedule_list = schedule_commands.add_parser("list", help="list saved schedules")
     schedule_list.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
     schedule_show = schedule_commands.add_parser("show", help="show one schedule")
@@ -203,6 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
     schedule_update.add_argument("--name")
     _add_schedule_timing_options(schedule_update)
     _add_pipeline_options(schedule_update, schedule=True)
+    schedule_update.add_argument("--managed", action=argparse.BooleanOptionalAction, default=None)
     schedule_update.add_argument("--enable", dest="enabled", action="store_const", const=True)
     schedule_update.add_argument("--disable", dest="enabled", action="store_const", const=False)
     schedule_update.set_defaults(
@@ -210,8 +216,17 @@ def build_parser() -> argparse.ArgumentParser:
         input_model=None, model_file=None, model_revision=None, model_output_dir=None,
         inference_binary=None, skip_model_validation=None, no_retriever=None,
         data_dir=None, questions=None, batch_size=None, database=None,
-        main_output_dir=None, skip_training=None, batch_output_dir=None,
+        main_output_dir=None, skip_training=None, batch_output_dir=None, managed=None,
     )
+    schedule_status_parser = schedule_commands.add_parser("status", help="show managed run state")
+    schedule_status_parser.add_argument("--id", required=True)
+    schedule_status_parser.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
+    schedule_stop_parser = schedule_commands.add_parser("stop", help="stop a managed run")
+    schedule_stop_parser.add_argument("--id", required=True)
+    schedule_stop_parser.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
+    schedule_restart_parser = schedule_commands.add_parser("restart", help="restart a managed run")
+    schedule_restart_parser.add_argument("--id", required=True)
+    schedule_restart_parser.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
     schedule_remove = schedule_commands.add_parser("remove", help="remove a saved schedule")
     schedule_remove.add_argument("--id", required=True)
     schedule_remove.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
@@ -369,6 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     duration=args.duration,
                     timezone_name=args.timezone,
                     options=_schedule_options(args),
+                    managed=args.managed,
                 )
                 print(f"created schedule {record['id']}: {record['name']}")
                 return 0
@@ -391,6 +407,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "at": args.at,
                         "duration": args.duration,
                         "timezone_name": args.timezone,
+                        "managed": args.managed,
                     }.items()
                     if value is not None
                 }
@@ -399,6 +416,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     updates["options"] = options
                 record = update_schedule(args.id, path=args.registry, **updates)
                 print(json.dumps(record, ensure_ascii=False, indent=2))
+                return 0
+            if args.schedule_command == "status":
+                print(json.dumps(schedule_status(args.id, path=args.registry), ensure_ascii=False, indent=2, default=str))
+                return 0
+            if args.schedule_command == "stop":
+                print(json.dumps(stop_schedule(args.id, path=args.registry), ensure_ascii=False, indent=2, default=str))
+                return 0
+            if args.schedule_command == "restart":
+                print(json.dumps(restart_schedule(settings, args.id, path=args.registry), ensure_ascii=False, indent=2, default=str))
                 return 0
             if args.schedule_command == "remove":
                 record = remove_schedule(args.id, args.registry)
@@ -595,7 +621,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"wrote {len(results)} evaluations to {args.evaluation_output}")
             return 0
         parser.error(f"unknown command: {args.command}")
-    except (BatchError, BenchmarkError, ClientError, CommandError, OSError, ScheduleError, ValueError, RagError, sqlite3.Error) as exc:
+    except (BatchError, BenchmarkError, ClientError, CommandError, OSError, RagProcessError, ScheduleError, ValueError, RagError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 1

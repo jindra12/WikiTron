@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import json
+import sys
 import uuid
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from pathlib import Path
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .batch import DEFAULT_BATCH_DIR, BatchError, parse_duration, run_batch
+from .batch import DEFAULT_BATCH_DIR, BatchError, parse_duration, pause_saved_batch, run_batch
 from .config import Settings
 from .rag_input import RAG_OPTION_FIELDS
+from .rag_process import start_job, status_job, stop_job, write_json_atomic
 
 DEFAULT_SCHEDULE_FILE = "artifacts/batch/schedules.json"
+SCHEDULE_RESULT_FILENAME = "schedule-result.json"
 
 
 class ScheduleError(RuntimeError):
@@ -79,6 +82,7 @@ def _new_record(
     timezone_name: str,
     options: Mapping[str, Any] | None,
     now: datetime | None,
+    managed: bool,
 ) -> dict[str, Any]:
     if not name.strip():
         raise ScheduleError("schedule name cannot be empty")
@@ -109,6 +113,7 @@ def _new_record(
         "name": name.strip(),
         "kind": kind,
         "pipeline": pipeline,
+        "managed": managed,
         "enabled": True,
         "every": every,
         "every_seconds": every_seconds,
@@ -138,13 +143,14 @@ def create_schedule(
     timezone_name: str = "Europe/Prague",
     options: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    managed: bool = True,
 ) -> dict[str, Any]:
     """Create and persist an interval or one-off schedule."""
 
     registry = _load(path)
     record = _new_record(
         name, pipeline=pipeline, kind=kind, every=every, at=at, duration=duration,
-        timezone_name=timezone_name, options=options, now=now,
+        timezone_name=timezone_name, options=options, now=now, managed=managed,
     )
     if any(item["name"].lower() == record["name"].lower() for item in registry["schedules"]):
         raise ScheduleError(f"schedule name already exists: {record['name']}")
@@ -178,6 +184,7 @@ def update_schedule(
     timezone_name: str | None = None,
     options: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    managed: bool | None = None,
 ) -> dict[str, Any]:
     """Update a schedule and recalculate its next run when timing changes."""
 
@@ -196,7 +203,7 @@ def update_schedule(
         updated["name"] = name.strip()
     for key, value in (
         ("enabled", enabled), ("pipeline", pipeline), ("kind", kind),
-        ("timezone", timezone_name),
+        ("timezone", timezone_name), ("managed", managed),
     ):
         if value is not None:
             updated[key] = value
@@ -260,13 +267,15 @@ def due_schedules(
     path: str | Path = DEFAULT_SCHEDULE_FILE, now: datetime | None = None
 ) -> list[dict[str, Any]]:
     records = list_schedules(path)
-    current = now or datetime.now()
     due = []
     for record in records:
         if not record.get("enabled") or not record.get("next_run"):
             continue
         zone = _zone(record["timezone"])
-        current_in_zone = current.astimezone(zone) if current.tzinfo else current.replace(tzinfo=zone)
+        current = now or datetime.now(zone)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=zone)
+        current_in_zone = current.astimezone(zone)
         if _parse_datetime(record["next_run"], zone) <= current_in_zone:
             due.append(record)
     return due
@@ -308,63 +317,262 @@ def _schedule_options(settings: Settings, record: Mapping[str, Any]) -> dict[str
     }
 
 
+def _output_dir(record: Mapping[str, Any]) -> Path:
+    base_output = record.get("options", {}).get("batch_output_dir", DEFAULT_BATCH_DIR)
+    return _resolve(Path(base_output) / "runs" / record["id"])
+
+
+def _schedule_window(record: Mapping[str, Any], current: datetime) -> tuple[datetime, datetime, Any]:
+    zone = _zone(record["timezone"])
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=zone)
+    current = current.astimezone(zone)
+    start = current
+    return start, start + timedelta(seconds=record["duration_seconds"]), zone
+
+
+def run_schedule(
+    settings: Settings,
+    record: Mapping[str, Any],
+    *,
+    start_at: datetime,
+    end_at: datetime,
+    output_dir: str | Path,
+    reset: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Run one saved schedule window and return its batch result."""
+
+    output = _resolve(output_dir)
+    try:
+        result = run_batch(
+            settings,
+            pipeline=record["pipeline"],
+            start_at=start_at,
+            end_at=end_at,
+            timezone_name=record["timezone"],
+            output_dir=output,
+            reset=reset,
+            now=now,
+            **_schedule_options(settings, record),
+        )
+        status = result["status"]
+        report = result["report"]
+    except Exception as exc:
+        status = "failed"
+        report = str(output / "report.md")
+        result = {"status": status, "error": str(exc), "report": report}
+    return result
+
+
+def _start_managed(
+    settings: Settings, record: Mapping[str, Any], now: datetime | None = None
+) -> dict[str, Any]:
+    output = _output_dir(record)
+    (output / SCHEDULE_RESULT_FILENAME).unlink(missing_ok=True)
+    start, end, _ = _schedule_window(record, now or datetime.now(_zone(record["timezone"])))
+    payload = {
+        "settings": asdict(settings),
+        "schedule": dict(record),
+        "start_at": start.isoformat(),
+        "end_at": end.isoformat(),
+        "output_dir": str(output),
+        "reset": record.get("last_status") in {"completed", "failed"},
+        "now": start.isoformat(),
+    }
+    return start_job(
+        output,
+        [sys.executable, "-m", "wikitron.schedule_batch", "--job", "{job}"],
+        cwd=Path(__file__).resolve().parent.parent,
+        payload=payload,
+    )
+
+
+def _managed_result(output_dir: Path, process: Mapping[str, Any]) -> dict[str, Any]:
+    result_path = output_dir / SCHEDULE_RESULT_FILENAME
+    try:
+        saved = json.loads(result_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        saved = None
+    if saved and saved.get("run_id") == process.get("run_id"):
+        return saved
+    state_path = output_dir / "state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        state = None
+    if state:
+        status = state.get("status", "failed")
+        if process.get("status") in {"failed", "stopped"} and status == "running":
+            status = "paused" if process["status"] == "stopped" else "failed"
+        return {
+            "status": status,
+            "report": str(output_dir / "report.md"),
+            "state": state,
+        }
+    status = process.get("status", "failed")
+    if status == "completed":
+        status = "failed"
+    return {"status": status, "report": str(output_dir / "report.md")}
+
+
+def _advance_next_run(
+    record: dict[str, Any], status: str, end: datetime, zone: Any, current: datetime
+) -> None:
+    if record["kind"] == "once":
+        record["next_run"] = None if status in {"completed", "failed"} else end.isoformat()
+        return
+    next_run = _parse_datetime(record["next_run"], zone) if record.get("next_run") else current
+    while next_run <= current:
+        next_run += timedelta(seconds=record["every_seconds"])
+    record["next_run"] = next_run.isoformat()
+
+
+def _refresh_managed(path: str | Path, registry: dict[str, Any]) -> None:
+    changed = False
+    for record in registry["schedules"]:
+        if not record.get("managed") or not record.get("active_run_id"):
+            continue
+        process = status_job(_output_dir(record))
+        if process.get("status") == "running":
+            continue
+        result = _managed_result(_output_dir(record), process)
+        status = result.get("status", "failed")
+        record["last_status"] = status
+        record["last_report"] = result.get("report", str(_output_dir(record) / "report.md"))
+        record["last_finished_at"] = process.get("finished_at") or datetime.now(
+            datetime_timezone.utc
+        ).isoformat()
+        record.pop("active_run_id", None)
+        if record["kind"] == "once" and status in {"completed", "failed"}:
+            record["next_run"] = None
+        changed = True
+    if changed:
+        _save(path, registry)
+
+
+def stop_schedule(schedule_id: str, *, path: str | Path = DEFAULT_SCHEDULE_FILE) -> dict[str, Any]:
+    """Stop a managed schedule and persist a resumable paused result."""
+
+    registry = _load(path)
+    record = next((item for item in registry["schedules"] if item["id"] == schedule_id), None)
+    if record is None:
+        raise ScheduleError(f"schedule not found: {schedule_id}")
+    output = _output_dir(record)
+    process = stop_job(output)
+    pause_saved_batch(output, {"reason": "stopped by schedule control"})
+    status = "paused" if process.get("status") == "stopped" else process.get("status", "failed")
+    if process.get("run_id"):
+        write_json_atomic(
+            output / SCHEDULE_RESULT_FILENAME,
+            {
+                "version": 1,
+                "run_id": process["run_id"],
+                "status": status,
+                "report": str(output / "report.md"),
+                "stopped_at": process.get("stopped_at"),
+            },
+        )
+    record["last_status"] = status
+    record["last_report"] = str(output / "report.md")
+    record["updated_at"] = datetime.now(datetime_timezone.utc).isoformat()
+    record.pop("active_run_id", None)
+    _save(path, registry)
+    return {"id": schedule_id, "name": record["name"], "status": status, "process": process}
+
+
+def restart_schedule(
+    settings: Settings, schedule_id: str, *, path: str | Path = DEFAULT_SCHEDULE_FILE
+) -> dict[str, Any]:
+    """Stop and immediately start a managed schedule from its saved output directory."""
+
+    registry = _load(path)
+    record = next((item for item in registry["schedules"] if item["id"] == schedule_id), None)
+    if record is None:
+        raise ScheduleError(f"schedule not found: {schedule_id}")
+    if not record.get("managed"):
+        raise ScheduleError(f"schedule is not managed: {schedule_id}")
+    stop_job(_output_dir(record))
+    pause_saved_batch(_output_dir(record), {"reason": "restarted by schedule control"})
+    current = datetime.now(_zone(record["timezone"]))
+    start, end, zone = _schedule_window(record, current)
+    process = _start_managed(settings, record, now=current)
+    record["last_run"] = current.isoformat()
+    record["last_status"] = "running"
+    record["last_report"] = str(_output_dir(record) / "report.md")
+    record["active_run_id"] = process["run_id"]
+    record["updated_at"] = datetime.now(datetime_timezone.utc).isoformat()
+    _advance_next_run(record, "running", end, zone, current)
+    _save(path, registry)
+    return {"id": schedule_id, "name": record["name"], "status": "running", "process": process}
+
+
+def schedule_status(schedule_id: str, *, path: str | Path = DEFAULT_SCHEDULE_FILE) -> dict[str, Any]:
+    """Return process and saved batch state for one schedule."""
+
+    record = get_schedule(schedule_id, path)
+    output = _output_dir(record)
+    process = status_job(output)
+    result = _managed_result(output, process) if process.get("run_id") else None
+    return {
+        "id": record["id"],
+        "name": record["name"],
+        "managed": bool(record.get("managed")),
+        "process": process,
+        "result": result,
+        "report": str(output / "report.md"),
+    }
+
+
 def run_due_schedules(
     settings: Settings,
     *,
     path: str | Path = DEFAULT_SCHEDULE_FILE,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Execute each due job once; suitable for a cron invocation every minute."""
+    """Run due jobs, using SSD-backed managed processes for new managed schedules."""
 
     registry = _load(path)
+    _refresh_managed(path, registry)
     due_ids = {record["id"] for record in due_schedules(path, now)}
     results = []
     for record in registry["schedules"]:
         if record["id"] not in due_ids:
             continue
-        zone = _zone(record["timezone"])
-        current = now or datetime.now(zone)
-        if current.tzinfo is None:
-            current = current.replace(tzinfo=zone)
-        current = current.astimezone(zone)
-        start = current
-        end = start + timedelta(seconds=record["duration_seconds"])
-        options = _schedule_options(settings, record)
-        base_output = record.get("options", {}).get("batch_output_dir", DEFAULT_BATCH_DIR)
-        output_dir = Path(base_output) / "runs" / record["id"]
+        start, end, zone = _schedule_window(record, now or datetime.now(_zone(record["timezone"])))
+        current = start
+        output = _output_dir(record)
+        if record.get("managed"):
+            existing = status_job(output)
+            if existing.get("status") == "running":
+                results.append({
+                    "id": record["id"], "name": record["name"], "status": "running",
+                    "report": str(output / "report.md"), "process": existing,
+                })
+                continue
+            process = _start_managed(settings, record, now=current)
+            record["last_run"] = current.isoformat()
+            record["last_status"] = "running"
+            record["last_report"] = str(output / "report.md")
+            record["active_run_id"] = process["run_id"]
+            record["updated_at"] = datetime.now(datetime_timezone.utc).isoformat()
+            _advance_next_run(record, "running", end, zone, current)
+            results.append({
+                "id": record["id"], "name": record["name"], "status": "running",
+                "report": str(output / "report.md"), "process": process,
+            })
+            continue
         reset = record.get("last_status") in {"completed", "failed"}
-        try:
-            result = run_batch(
-                settings,
-                pipeline=record["pipeline"],
-                start_at=start,
-                end_at=end,
-                timezone_name=record["timezone"],
-                output_dir=output_dir,
-                reset=reset,
-                now=current,
-                **options,
-            )
-            status = result["status"]
-            report = result["report"]
-        except Exception as exc:
-            status = "failed"
-            report = str(output_dir / "report.md")
-            result = {"status": status, "error": str(exc), "report": report}
+        result = run_schedule(
+            settings, record, start_at=start, end_at=end, output_dir=output,
+            reset=reset, now=current,
+        )
+        status = result["status"]
         record["last_run"] = current.isoformat()
         record["last_status"] = status
-        record["last_report"] = report
+        record["last_report"] = result["report"]
         record["updated_at"] = datetime.now(datetime_timezone.utc).isoformat()
-        if record["kind"] == "once":
-            if status in {"completed", "failed"}:
-                record["next_run"] = None
-            else:
-                record["next_run"] = end.isoformat()
-        else:
-            next_run = _parse_datetime(record["next_run"], zone)
-            while next_run <= current:
-                next_run += timedelta(seconds=record["every_seconds"])
-            record["next_run"] = next_run.isoformat()
+        _advance_next_run(record, status, end, zone, current)
         results.append({"id": record["id"], "name": record["name"], **result})
     _save(path, registry)
     return results

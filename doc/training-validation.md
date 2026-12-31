@@ -71,7 +71,7 @@ python -m wikitron schedule update --id SCHEDULE_ID --disable
 python -m wikitron schedule remove --id SCHEDULE_ID
 ```
 
-Run `python -m wikitron schedule run` from cron every minute to execute due jobs. Each job writes its own report under `artifacts/batch/runs/SCHEDULE_ID/report.md`; removing a schedule does not delete its reports or checkpoints.
+Run `python -m wikitron schedule run` from cron every minute to execute due jobs. New schedules are managed by default: each job gets an SSD-backed process under `artifacts/batch/runs/SCHEDULE_ID/`, including `process.json`, `schedule-result.json`, `state.json`, and `report.md`. Cron can launch, inspect, stop, and restart the whole pipeline without `SIGSTOP`/`SIGCONT`; a later invocation resumes the saved batch state and checkpoints. Use `schedule status`, `schedule stop`, or `schedule restart` with `--id SCHEDULE_ID` for manual control. `--no-managed` selects the older synchronous time-window behavior. Removing a schedule does not delete its reports or checkpoints.
 
 ## Pre-publish benchmarks
 

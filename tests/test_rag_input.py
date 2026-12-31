@@ -102,6 +102,7 @@ class RagInputTests(unittest.TestCase):
             create_schedule(
                 "rag", path=registry, kind="once", at=now.isoformat(), duration="1h",
                 options={"rag_input": "example/wiki", "rag_file": "passages.jsonl"}, now=now,
+                managed=False,
             )
             with patch(
                 "wikitron.schedules.run_batch",

@@ -133,7 +133,7 @@ class CapabilityConfig:
     def from_dict(cls, values: Mapping[str, Any]) -> "CapabilityConfig":
         values = dict(values)
         for name in ("baseline", "candidate"):
-            if name in values:
+            if name in values and values[name] is not None:
                 values[name] = ClientConfig.from_dict(values[name])
         return _from_dict(cls, values)
 
@@ -169,7 +169,7 @@ class MainTrainingConfig:
         values.pop("search", None)
         values.pop("max_tool_rounds", None)
         for name in ("baseline", "candidate"):
-            if name in values:
+            if name in values and values[name] is not None:
                 values[name] = ClientConfig.from_dict(values[name])
         return _from_dict(cls, values)
 

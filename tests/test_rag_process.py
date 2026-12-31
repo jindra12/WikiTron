@@ -53,6 +53,23 @@ class RagProcessTests(unittest.TestCase):
             finally:
                 stop_job(workspace, timeout=5)
 
+    def test_job_payload_is_available_to_child_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / "rag" / "large"
+            command = [
+                sys.executable,
+                "-c",
+                "import json, sys; print(json.load(open(sys.argv[1]))['payload']['value'])",
+                "{job}",
+            ]
+            try:
+                start_job(workspace, command, cwd=ROOT, payload={"value": "payload-ok"})
+                state = self._wait_for_result(workspace)
+                self.assertEqual(state["status"], "completed")
+                self.assertIn("payload-ok", log_path(workspace).read_text(encoding="utf-8"))
+            finally:
+                stop_job(workspace, timeout=5)
+
     def test_restart_replaces_managed_process(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory) / "rag" / "large"

@@ -156,7 +156,19 @@ pyenv exec python -m wikitron schedule update --id SCHEDULE_ID --disable
 pyenv exec python -m wikitron schedule remove --id SCHEDULE_ID
 ```
 
-`schedule run` executes each due job once and is intended to be called from cron every minute; it does not require a separate daemon. Each job has its own gitignored report under `artifacts/batch/runs/SCHEDULE_ID/report.md`. Interval jobs advance to the next interval after an attempt; one-off jobs are marked complete after a completed or failed attempt. Use `--enable`/`--disable` to update a job without removing it.
+`schedule run` is intended to be called from cron every minute; it does not require a separate daemon. New schedules are managed by default, so each due job runs in its own SSD-backed process instead of being paused with `SIGSTOP`/`SIGCONT`. Use `--no-managed` when adding or updating a schedule to retain the older synchronous time-window behavior. Each job has its own gitignored report under `artifacts/batch/runs/SCHEDULE_ID/report.md`. Interval jobs advance to the next interval after an attempt; one-off jobs are marked complete after a completed or failed attempt. Use `--enable`/`--disable` to update a job without removing it.
+
+Managed schedules use the same process controller as GraphRAG. The registry records the active run ID, while `artifacts/batch/runs/SCHEDULE_ID/` stores `process.json`, `process-result.json`, `process.log`, `schedule-result.json`, the resumable batch `state.json`, and `report.md` on SSD. Cron launches a new managed invocation when the previous one has finished; a paused or stopped batch reuses its output directory and saved checkpoints. There are no manual `SIGSTOP`/`SIGCONT` pauses. `SIGTERM`/`SIGKILL` are used only to terminate a managed process group, and the trainer still uses its native SIGTERM checkpoint handling at a batch deadline.
+
+Inspect, stop, or immediately restart a managed schedule with:
+
+```bash
+pyenv exec python -m wikitron schedule status --id SCHEDULE_ID
+pyenv exec python -m wikitron schedule stop --id SCHEDULE_ID
+pyenv exec python -m wikitron --config config.toml schedule restart --id SCHEDULE_ID
+```
+
+`schedule restart` stops the current process group and starts a fresh managed invocation using the saved batch state. `schedule run` performs the due-job launch/resume pass; it does not start a duplicate while the active process is running.
 
 ## Validator model connection
 

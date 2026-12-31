@@ -201,6 +201,26 @@ def _pause(state: dict[str, Any], output_dir: Path, stage: str, details: Mapping
     return {"status": "paused", "state": state, "report": str(output_dir / "report.md")}
 
 
+def pause_saved_batch(output_dir: Path, details: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """Mark an interrupted running batch as paused without discarding its state."""
+
+    path = output_dir / "state.json"
+    if not path.exists():
+        return None
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise BatchError(f"could not read batch state {path}: {exc}") from exc
+    if state.get("status") != "running":
+        return state
+    stages = state.get("stages", {})
+    stage = state.get("current_stage")
+    if stage not in stages:
+        stage = next((name for name, value in stages.items() if value == "running"), "generate")
+    _pause(state, output_dir, stage, details)
+    return state
+
+
 def _stage(
     state: dict[str, Any], output_dir: Path, stage: str, status: str,
     details: Mapping[str, Any] | None = None,

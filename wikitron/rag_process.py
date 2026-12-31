@@ -117,6 +117,7 @@ def start_job(
     *,
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
+    payload: Mapping | None = None,
 ) -> dict:
     """Start a command in a new process group and persist its SSD state."""
 
@@ -131,17 +132,18 @@ def start_job(
     workspace.mkdir(parents=True, exist_ok=True)
     run_id = uuid.uuid4().hex
     job_path = workspace / f"process-{run_id}.json"
+    command = [str(job_path) if item == "{job}" else item for item in command]
     working_directory = Path(cwd) if cwd is not None else Path(__file__).resolve().parent.parent
-    write_json_atomic(
-        job_path,
-        {
-            "version": STATE_VERSION,
-            "run_id": run_id,
-            "workspace": str(workspace),
-            "command": command,
-            "cwd": str(working_directory.resolve()),
-        },
-    )
+    job_payload = {
+        "version": STATE_VERSION,
+        "run_id": run_id,
+        "workspace": str(workspace),
+        "command": command,
+        "cwd": str(working_directory.resolve()),
+    }
+    if payload is not None:
+        job_payload["payload"] = dict(payload)
+    write_json_atomic(job_path, job_payload)
     result_path(workspace).unlink(missing_ok=True)
     environment = dict(env) if env is not None else os.environ.copy()
     try:
@@ -222,11 +224,12 @@ def restart_job(
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
     timeout: float = 30.0,
+    payload: Mapping | None = None,
 ) -> dict:
     """Stop the current process group and start a fresh managed run."""
 
     stop_job(workspace, timeout=timeout)
-    return start_job(workspace, command, cwd=cwd, env=env)
+    return start_job(workspace, command, cwd=cwd, env=env, payload=payload)
 
 
 def status_job(workspace: Path) -> dict:
