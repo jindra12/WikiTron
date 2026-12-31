@@ -12,13 +12,14 @@ from typing import Sequence
 
 from .batch import DEFAULT_BATCH_DIR, BatchError, run_batch
 from .benchmarks import AA_OMNISCIENCE_DATASET_URL, BenchmarkError, run_prepublish
-from .capabilities import run_capability_workflow
+from .capabilities import resolve_database_path, run_capability_workflow
 from .clients import ChatClient, ClientError
 from .config import RAG_BUNDLE_SIZES, Settings, load_config
 from .main_training import run_main_training
 from .data import read_jsonl, write_jsonl
 from .model_input import resolve_model_input
 from .pipeline import evaluate_dataset, generate_datasets
+from .progress import ProgressReporter, format_progress, load_progress
 from .publish import publish_package
 from .rag import RagError, initialize_rag
 from .resources import CommandError
@@ -232,6 +233,9 @@ def build_parser() -> argparse.ArgumentParser:
     schedule_remove.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
     schedule_run = schedule_commands.add_parser("run", help="execute all due schedules once")
     schedule_run.add_argument("--registry", default=DEFAULT_SCHEDULE_FILE)
+
+    progress_parser = commands.add_parser("progress", help="read a progress report or worker log")
+    progress_parser.add_argument("--file", required=True, help="JSON report or GraphRAG/LoRA log")
     return parser
 
 
@@ -239,6 +243,11 @@ def _write_evaluation(path: str | Path, results: list[dict]) -> None:
     output = Path(path)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _repo_path(value: str | Path) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else Path(__file__).resolve().parent.parent / path
 
 
 def make_validator_client(settings: Settings):
@@ -335,6 +344,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "progress":
+            print(format_progress(load_progress(args.file)))
+            return 0
         settings = load_config(args.config) if args.config else Settings()
         settings.validate()
         if args.command == "prepare-model":
@@ -500,6 +512,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 main_config.candidate or settings.capabilities.candidate or settings.trainee
             )
             validator = make_validator_client(settings)
+            progress = ProgressReporter(
+                _repo_path(main_config.output_dir) / "progress.json",
+                "main-training",
+                echo=True,
+            )
             result = run_main_training(
                 ChatClient(baseline_config),
                 ChatClient(candidate_config),
@@ -508,6 +525,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 main_config,
                 capability_config=settings.capabilities,
                 training_config=None if args.skip_training else _training_config(settings, args),
+                stage_callback=progress.stage_callback,
             )
             print(
                 f"main training run {result['run_id']}: "
@@ -531,11 +549,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if (value := getattr(args, name)) is not None
             }
             capability_config = replace(settings.capabilities, **overrides)
+            progress = ProgressReporter(
+                Path(f"{resolve_database_path(capability_config.database)}.progress.json"),
+                "capabilities",
+                echo=True,
+            )
             result = run_capability_workflow(
                 ChatClient(capability_config.baseline or settings.trainee),
                 ChatClient(capability_config.candidate or settings.trainee),
                 make_validator_client(settings),
                 capability_config,
+                stage_callback=progress.stage_callback,
             )
             print(
                 f"capability run {result['run_id']}: "
@@ -583,7 +607,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print("GraphRAG index built")
             return 0
         if args.command == "generate":
-            datasets = generate_datasets(ChatClient(settings.trainee), settings.datasets)
+            progress = ProgressReporter(
+                _repo_path(args.output_dir) / "progress.json", "dataset-generation", echo=True
+            )
+            datasets = generate_datasets(
+                ChatClient(settings.trainee),
+                settings.datasets,
+                progress_callback=progress.stage_callback,
+            )
             output_dir = Path(args.output_dir)
             for name, examples in datasets.items():
                 filename = "train.jsonl" if name == "training" else f"{name}.jsonl"
@@ -592,30 +623,51 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "train":
             training_config = _training_config(settings, args)
-            adapter = train(training_config)
+            output = Path(training_config.output_prefix)
+            if not output.is_absolute():
+                output = _repo_path(training_config.working_directory) / output
+            progress = ProgressReporter(Path(f"{output}.progress.json"), "lora", echo=True)
+            adapter = train(training_config, progress_callback=progress.write)
             print(f"training finished; expected adapter: {adapter}")
             return 0
         if args.command == "evaluate":
             examples = read_jsonl(args.input)
             verifier = make_verifier(settings)
             retriever = _retriever_for_args(settings, args)
-            results = evaluate_dataset(verifier, examples, retriever)
+            progress = ProgressReporter(
+                Path(f"{_repo_path(args.output)}.progress.json"), "evaluation", echo=True
+            )
+            results = evaluate_dataset(
+                verifier, examples, retriever, progress_callback=progress.stage_callback
+            )
             _write_evaluation(args.output, results)
             print(f"wrote {len(results)} evaluations to {args.output}")
             return 0
         if args.command == "run":
             output_dir = Path(args.output_dir)
-            datasets = generate_datasets(ChatClient(settings.trainee), settings.datasets)
+            progress = ProgressReporter(
+                _repo_path(output_dir) / "progress.json", "pipeline", echo=True
+            )
+            datasets = generate_datasets(
+                ChatClient(settings.trainee),
+                settings.datasets,
+                progress_callback=progress.stage_callback,
+            )
             for name, examples in datasets.items():
                 filename = "train.jsonl" if name == "training" else f"{name}.jsonl"
                 write_jsonl(output_dir / filename, examples)
             training = _training_config(
                 settings, args, data_path=str(output_dir / "train.jsonl")
             )
-            adapter = train(training)
+            adapter = train(training, progress_callback=progress.write)
             verifier = make_verifier(settings)
             retriever = _retriever_for_args(settings, args)
-            results = evaluate_dataset(verifier, datasets["final_validation"], retriever)
+            results = evaluate_dataset(
+                verifier,
+                datasets["final_validation"],
+                retriever,
+                progress_callback=progress.stage_callback,
+            )
             _write_evaluation(args.evaluation_output, results)
             print(f"training finished; expected adapter: {adapter}")
             print(f"wrote {len(results)} evaluations to {args.evaluation_output}")

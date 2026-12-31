@@ -93,8 +93,16 @@ class CapabilityTests(unittest.TestCase):
         ]
         client = GenerationClient(responses)
         config = CapabilityConfig(count=3, batch_size=2, capabilities="coding")
-        examples = generate_examples(client, config)
+        progress = []
+        examples = generate_examples(
+            client,
+            config,
+            progress_callback=lambda stage, status, details: progress.append((stage, status, details)),
+        )
         self.assertEqual(len(examples), 3)
+        self.assertEqual(progress[-1][1], "completed")
+        self.assertEqual(progress[-1][2]["completed"], 3)
+        self.assertEqual(progress[-1][2]["total"], 3)
         self.assertEqual(len(client.calls), 2)
         self.assertIsNone(client.calls[0][1]["max_tokens"])
         self.assertIn("p1", client.calls[1][0][-1]["content"])

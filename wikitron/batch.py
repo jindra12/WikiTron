@@ -16,6 +16,7 @@ from .config import MainTrainingConfig, Settings, TrainingConfig
 from .data import read_jsonl, write_jsonl
 from .main_training import run_main_training
 from .pipeline import evaluate_dataset, generate_datasets
+from .progress import load_progress, make_progress, write_progress
 from .rag_input import make_retriever, retriever_config_from_options
 from .training import adapter_path, checkpoint_exists, train_with_deadline
 from .verifiers import ChatVerifier, CommandVerifier
@@ -152,6 +153,37 @@ def _persist(state: dict[str, Any], output_dir: Path) -> None:
     _write_text_atomic(output_dir / "report.md", _report(state))
 
 
+def _write_batch_progress(
+    state: Mapping[str, Any],
+    output_dir: Path,
+    stage: str,
+    status: str,
+    details: Mapping[str, Any] | None = None,
+) -> None:
+    path = output_dir / "progress.json"
+    previous: Mapping[str, Any] = {}
+    if path.exists():
+        try:
+            previous = load_progress(path)
+        except (OSError, ValueError):
+            previous = {}
+    values = dict(details or {})
+    same_stage = previous.get("stage") == stage
+    completed = values.pop("completed", previous.get("completed") if same_stage else None)
+    total = values.pop("total", previous.get("total") if same_stage else None)
+    component = values.pop("component", state.get("pipeline", "batch"))
+    values.pop("stage", None)
+    values.pop("status", None)
+    values.pop("percent", None)
+    values.pop("updated_at", None)
+    payload = make_progress(
+        str(component), stage, status, completed=completed, total=total, **values
+    )
+    if state.get("run_id") is not None:
+        payload["run_id"] = state["run_id"]
+    write_progress(path, payload)
+
+
 def _new_state(pipeline: str, start: str, end: str, timezone_name: str) -> dict[str, Any]:
     return {
         "version": 1,
@@ -198,6 +230,7 @@ def _pause(state: dict[str, Any], output_dir: Path, stage: str, details: Mapping
     if details:
         state["details"].update({key: str(value) for key, value in details.items()})
     _persist(state, output_dir)
+    _write_batch_progress(state, output_dir, stage, "paused", details)
     return {"status": "paused", "state": state, "report": str(output_dir / "report.md")}
 
 
@@ -232,6 +265,7 @@ def _stage(
     if details:
         state["details"].update({key: str(value) for key, value in details.items()})
     _persist(state, output_dir)
+    _write_batch_progress(state, output_dir, stage, status, details)
 
 
 def _write_evaluation(path: Path, results: list[dict]) -> None:
@@ -261,11 +295,24 @@ def _run_simple_pipeline(
     retriever_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     stages = state["stages"]
+
+    def stage_callback(stage: str, status: str, details: Mapping[str, Any] | None = None) -> None:
+        _stage(state, output_dir, stage, status, details)
+
+    def training_progress(payload: Mapping[str, Any]) -> None:
+        report = dict(payload)
+        report.setdefault("component", "lora")
+        if state.get("run_id") is not None:
+            report["run_id"] = state["run_id"]
+        write_progress(output_dir / "progress.json", report)
+
     if _expired(deadline):
         return _pause(state, output_dir, "generate", {"reason": "window ended before generation"})
     if stages["generate"] != "completed":
         _stage(state, output_dir, "generate", "running")
-        datasets = generate_datasets(ChatClient(settings.trainee), settings.datasets)
+        datasets = generate_datasets(
+            ChatClient(settings.trainee), settings.datasets, progress_callback=stage_callback
+        )
         data_dir.mkdir(parents=True, exist_ok=True)
         for name, examples in datasets.items():
             filename = "train.jsonl" if name == "training" else f"{name}.jsonl"
@@ -284,6 +331,7 @@ def _run_simple_pipeline(
             deadline=deadline.timestamp(),
             resume=checkpoint_exists(training),
             log_path=output_dir / "trainer.log",
+            progress_callback=training_progress,
         )
         state["details"]["trainer_log"] = str(output_dir / "trainer.log")
         if result.paused:
@@ -303,7 +351,12 @@ def _run_simple_pipeline(
             else ChatVerifier(ChatClient(settings.verifier))
         )
         retriever = _make_retriever(settings, no_retriever, retriever_options)
-        results = evaluate_dataset(verifier, read_jsonl(data_dir / "final_validation.jsonl"), retriever)
+        results = evaluate_dataset(
+            verifier,
+            read_jsonl(data_dir / "final_validation.jsonl"),
+            retriever,
+            progress_callback=stage_callback,
+        )
         evaluation = output_dir / "evaluation.json"
         _write_evaluation(evaluation, results)
         _stage(state, output_dir, "evaluate", "completed", {"evaluation": evaluation})

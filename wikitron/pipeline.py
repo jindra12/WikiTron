@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .clients import ChatClient, Retriever
 from .config import DatasetConfig
@@ -74,6 +74,9 @@ def generate_dataset(
     policy: str = "",
     adaptive: bool = False,
     offset: int = 0,
+    progress_callback: Callable[[str, str, Mapping[str, Any] | None], None] | None = None,
+    progress_offset: int = 0,
+    progress_total: int | None = None,
 ) -> list[dict[str, object]]:
     """Generate a dataset sequentially to avoid overloading the model backend."""
 
@@ -81,6 +84,13 @@ def generate_dataset(
         raise ValueError("count and offset cannot be negative")
     config.validate()
     examples: list[dict[str, object]] = []
+    total = progress_total if progress_total is not None else count
+    if progress_callback is not None:
+        progress_callback("generate", "running", {
+            "completed": progress_offset,
+            "total": total,
+            "source": source,
+        })
     for index in range(count):
         topic = config.topics[index % len(config.topics)]
         prompt = build_generation_prompt(topic, offset + index, adaptive=adaptive)
@@ -98,6 +108,12 @@ def generate_dataset(
                 policy=policy,
             )
         )
+        if progress_callback is not None:
+            progress_callback("generate", "running", {
+                "completed": progress_offset + index + 1,
+                "total": total,
+                "source": source,
+            })
     return examples
 
 
@@ -116,35 +132,55 @@ def ensure_disjoint(datasets: Mapping[str, Sequence[Mapping[str, object]]]) -> N
 def generate_datasets(
     client: ChatClient,
     config: DatasetConfig,
+    *,
+    progress_callback: Callable[[str, str, Mapping[str, Any] | None], None] | None = None,
 ) -> dict[str, list[dict[str, object]]]:
     """Generate all three roles with separate offsets and a held-out final set."""
 
     config.validate()
     base_size = config.base_prompt_set_size
     training_size = config.training_set_size
+    total = base_size + training_size + config.final_validation_set_size
+    regression = generate_dataset(
+        client,
+        config,
+        base_size,
+        source="regression",
+        offset=0,
+        progress_callback=progress_callback,
+        progress_total=total,
+    )
+    training = generate_dataset(
+        client,
+        config,
+        training_size,
+        source="training",
+        policy=AGENTS_POLICY,
+        adaptive=config.adaptive,
+        offset=base_size,
+        progress_callback=progress_callback,
+        progress_offset=base_size,
+        progress_total=total,
+    )
+    final_validation = generate_dataset(
+        client,
+        config,
+        config.final_validation_set_size,
+        source="final_validation",
+        policy=AGENTS_POLICY,
+        offset=base_size + training_size,
+        progress_callback=progress_callback,
+        progress_offset=base_size + training_size,
+        progress_total=total,
+    )
     datasets = {
-        "regression": generate_dataset(
-            client, config, base_size, source="regression", offset=0
-        ),
-        "training": generate_dataset(
-            client,
-            config,
-            training_size,
-            source="training",
-            policy=AGENTS_POLICY,
-            adaptive=config.adaptive,
-            offset=base_size,
-        ),
-        "final_validation": generate_dataset(
-            client,
-            config,
-            config.final_validation_set_size,
-            source="final_validation",
-            policy=AGENTS_POLICY,
-            offset=base_size + training_size,
-        ),
+        "regression": regression,
+        "training": training,
+        "final_validation": final_validation,
     }
     ensure_disjoint(datasets)
+    if progress_callback is not None:
+        progress_callback("generate", "completed", {"completed": total, "total": total})
     return datasets
 
 
@@ -152,11 +188,16 @@ def evaluate_dataset(
     verifier: ChatVerifier,
     examples: Sequence[Mapping[str, object]],
     retriever: Retriever | None = None,
+    *,
+    progress_callback: Callable[[str, str, Mapping[str, Any] | None], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Evaluate examples sequentially, optionally retrieving evidence for each."""
 
     results: list[dict[str, Any]] = []
-    for example in examples:
+    total = len(examples)
+    if progress_callback is not None:
+        progress_callback("evaluate", "running", {"completed": 0, "total": total})
+    for index, example in enumerate(examples):
         prompt = prompt_from_example(example)
         evidence = retriever.search(prompt, limit=3) if retriever else []
         verdict = verifier.verify(example, evidence)
@@ -167,4 +208,8 @@ def evaluate_dataset(
                 "category": example.get("category", ""),
             }
         )
+        if progress_callback is not None:
+            progress_callback("evaluate", "running", {"completed": index + 1, "total": total})
+    if progress_callback is not None:
+        progress_callback("evaluate", "completed", {"completed": total, "total": total})
     return results

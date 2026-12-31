@@ -66,6 +66,10 @@ def generate_examples(
     client: ChatClient,
     config: CapabilityConfig,
     previous_prompts: Sequence[str] = (),
+    *,
+    progress_callback: Callable[[str, str, Mapping[str, Any] | None], None] | None = None,
+    progress_offset: int = 0,
+    progress_total: int | None = None,
 ) -> list[dict[str, str]]:
     """Generate the complete suite in bounded validator batches."""
 
@@ -73,6 +77,9 @@ def generate_examples(
     examples: list[dict[str, str]] = []
     seen: set[str] = set()
     previous = list(previous_prompts)
+    total = progress_total if progress_total is not None else config.count
+    if progress_callback is not None:
+        progress_callback("regression", "running", {"completed": progress_offset, "total": total})
     for offset in range(0, config.count, config.batch_size):
         count = min(config.batch_size, config.count - offset)
         previous = list(previous_prompts) + [example["prompt"] for example in examples]
@@ -94,6 +101,16 @@ def generate_examples(
                 raise ValueError(f"validator generated duplicate prompt: {example['prompt']!r}")
             seen.add(example["prompt"])
         examples.extend(batch)
+        if progress_callback is not None:
+            progress_callback("regression", "running", {
+                "completed": progress_offset + len(examples),
+                "total": total,
+            })
+    if progress_callback is not None:
+        progress_callback("regression", "completed", {
+            "completed": progress_offset + len(examples),
+            "total": total,
+        })
     return examples
 
 
@@ -493,10 +510,17 @@ def run_capability_workflow(
         raise ValueError("regression standard-deviation gate cannot be negative")
     database = resolve_database_path(database_path or config.database)
     run_id = resume_run_id
+
+    def generation_callback(stage: str, status: str, details: Mapping[str, Any] | None = None) -> None:
+        if stage_callback is not None:
+            stage_callback("regression", status, details)
+
     try:
         with CapabilityStore(database) as store:
             if run_id is None:
-                examples = generate_examples(validator_client, config)
+                examples = generate_examples(
+                    validator_client, config, progress_callback=generation_callback
+                )
                 run_id = store.start_run(
                     capabilities=config.capabilities,
                     baseline_model=_model_name(baseline_client),
@@ -518,6 +542,9 @@ def run_capability_workflow(
                         validator_client,
                         missing_config,
                         previous_prompts=[item["prompt"] for item in results],
+                        progress_callback=generation_callback,
+                        progress_offset=len(results),
+                        progress_total=config.count,
                     )
                     examples = [
                         {"ability": item["ability"], "prompt": item["prompt"], "answer": item["answer"]}
@@ -538,7 +565,12 @@ def run_capability_workflow(
 
             def pause() -> dict[str, Any]:
                 store.mark_paused(run_id)
-                notify("paused", {"reason": "window ended", "run_id": run_id})
+                notify("paused", {
+                    "reason": "window ended",
+                    "run_id": run_id,
+                    "completed": len(results),
+                    "total": config.count,
+                })
                 return {
                     "paused": True,
                     "run_id": run_id,
@@ -548,7 +580,7 @@ def run_capability_workflow(
                     "total": len(results),
                 }
 
-            notify("running")
+            notify("running", {"completed": len(results), "total": config.count})
             for index in range(len(results), config.count):
                 if expired():
                     return pause()
@@ -582,6 +614,7 @@ def run_capability_workflow(
                     speed={**speeds[0], **speeds[1]},
                 )
                 results.append(result)
+                notify("running", {"completed": len(results), "total": config.count})
                 if expired():
                     return pause()
             baseline_stats = rating_statistics([item["baseline_rating"] for item in results])
@@ -589,7 +622,7 @@ def run_capability_workflow(
             threshold = baseline_stats["mean"] - regression_std_dev * baseline_stats["std_dev"]
             passed = candidate_stats["mean"] >= threshold
             store.finish_run(run_id, "completed", passed, baseline_stats, candidate_stats, threshold)
-            notify("completed")
+            notify("completed", {"completed": len(results), "total": config.count})
             return {
                 "run_id": run_id,
                 "results": results,

@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Sequence
 
+from .progress import make_progress, read_progress_log, write_progress
+
 STATE_VERSION = 1
 STATE_FILENAME = "process.json"
 RESULT_FILENAME = "process-result.json"
@@ -263,3 +265,20 @@ def status_job(workspace: Path) -> dict:
     state["updated_at"] = _now()
     write_json_atomic(state_path(workspace), state)
     return state
+
+
+def progress_job(workspace: Path) -> dict:
+    """Persist and return the latest GraphRAG progress with process state."""
+
+    workspace = Path(workspace).resolve()
+    state = status_job(workspace)
+    status = state.get("status", "unknown")
+    report = read_progress_log(log_path(workspace)) or make_progress("graphrag", "index", status)
+    report["status"] = status
+    report["process"] = {
+        "pid": state.get("pid"),
+        "run_id": state.get("run_id"),
+        "status": status,
+    }
+    write_progress(workspace / "progress.json", report)
+    return report

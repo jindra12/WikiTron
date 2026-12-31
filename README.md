@@ -57,6 +57,7 @@ pyenv exec python -m wikitron init-rag --size large --skip-index
 
 pyenv exec python scripts/graphrag-control.py --workspace rag/large start
 pyenv exec python scripts/graphrag-control.py --workspace rag/large status
+pyenv exec python scripts/graphrag-control.py --workspace rag/large progress
 pyenv exec python scripts/graphrag-control.py --workspace rag/large stop
 pyenv exec python scripts/graphrag-control.py --workspace rag/large restart
 # refresh is an alias for restart.
@@ -69,7 +70,26 @@ it does not use `/tmp` for persistent process state. `stop` terminates the manag
 group, while `restart`/`refresh` starts a fresh indexing run using the existing workspace.
 Downloaded dumps, converted input, settings, output, and logs remain available for the next
 run. The script loads API credentials from the repository and workspace `.env` files without
-writing them to the process metadata.
+writing them to the process metadata. `progress` reads the latest GraphRAG console counters and
+writes an atomic `progress.json` report in the workspace.
+
+## Progress reports
+
+WikiTron workers share the same JSON progress format: component, stage, status, completed/total
+counts, and a derived percentage. Reports are written atomically so they can be read while a job
+is running. Use the generic reader for a report or a raw GraphRAG/LoRA log:
+
+```bash
+pyenv exec python -m wikitron progress --file rag/large/progress.json
+pyenv exec python -m wikitron progress --file artifacts/batch/trainer.log
+```
+
+GraphRAG writes `progress.json` in its workspace. Batch and combined-pipeline runs write it beside
+`state.json` in their output directory. Capability runs write `<database>.progress.json`, main
+training writes `progress.json` under its output directory, and LoRA writes
+`<output-prefix>.progress.json` plus `<output-prefix>.trainer.log`. Dataset generation and
+evaluation use the corresponding output directory or evaluation-output sidecar. These files are
+gitignored and remain available after paused, stopped, or completed runs.
 
 ## Training application
 
@@ -137,7 +157,7 @@ pyenv exec python -m wikitron --config config.toml batch \
 pyenv exec python -m wikitron --config config.toml batch --pipeline run --for 1h
 ```
 
-Batch progress is stored in the gitignored `artifacts/batch/` directory. `report.md` is the human-readable status report, `state.json` is the resumable state, and `trainer.log` contains trainer output. A paused LoRA run is resumed with the trainer's native `--resume` checkpoint support. `main-train` also resumes its saved SQLite run and capability-regression run. Use `--reset` to discard the saved batch progress and start a fresh pipeline; it does not delete the schedule registry.
+Batch progress is stored in the gitignored `artifacts/batch/` directory. `report.md` is the human-readable status report, `state.json` is the resumable state, `progress.json` contains current counts and percentages, and `trainer.log` contains trainer output. A paused LoRA run is resumed with the trainer's native `--resume` checkpoint support. `main-train` also resumes its saved SQLite run and capability-regression run. Use `--reset` to discard the saved batch progress and start a fresh pipeline; it does not delete the schedule registry.
 
 For recurring and one-off jobs, `schedule` provides create, read, update, and remove operations. The registry is `artifacts/batch/schedules.json` by default (override with `--registry`):
 
@@ -158,7 +178,7 @@ pyenv exec python -m wikitron schedule remove --id SCHEDULE_ID
 
 `schedule run` is intended to be called from cron every minute; it does not require a separate daemon. New schedules are managed by default, so each due job runs in its own SSD-backed process instead of being paused with `SIGSTOP`/`SIGCONT`. Use `--no-managed` when adding or updating a schedule to retain the older synchronous time-window behavior. Each job has its own gitignored report under `artifacts/batch/runs/SCHEDULE_ID/report.md`. Interval jobs advance to the next interval after an attempt; one-off jobs are marked complete after a completed or failed attempt. Use `--enable`/`--disable` to update a job without removing it.
 
-Managed schedules use the same process controller as GraphRAG. The registry records the active run ID, while `artifacts/batch/runs/SCHEDULE_ID/` stores `process.json`, `process-result.json`, `process.log`, `schedule-result.json`, the resumable batch `state.json`, and `report.md` on SSD. Cron launches a new managed invocation when the previous one has finished; a paused or stopped batch reuses its output directory and saved checkpoints. There are no manual `SIGSTOP`/`SIGCONT` pauses. `SIGTERM`/`SIGKILL` are used only to terminate a managed process group, and the trainer still uses its native SIGTERM checkpoint handling at a batch deadline.
+Managed schedules use the same process controller as GraphRAG. The registry records the active run ID, while `artifacts/batch/runs/SCHEDULE_ID/` stores `process.json`, `process-result.json`, `process.log`, `schedule-result.json`, the resumable batch `state.json`, `progress.json`, and `report.md` on SSD. Cron launches a new managed invocation when the previous one has finished; a paused or stopped batch reuses its output directory and saved checkpoints. There are no manual `SIGSTOP`/`SIGCONT` pauses. `SIGTERM`/`SIGKILL` are used only to terminate a managed process group, and the trainer still uses its native SIGTERM checkpoint handling at a batch deadline.
 
 Inspect, stop, or immediately restart a managed schedule with:
 

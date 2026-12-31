@@ -135,6 +135,7 @@ class MainTrainingTests(unittest.TestCase):
                 output_prefix=str(root / "adapter"),
             )
             regression = {"run_id": 99, "passed": True, "threshold": 61}
+            progress = []
             with patch(
                 "wikitron.main_training.grade_answer",
                 side_effect=[verdict(60), verdict(80), verdict(90), verdict(100)],
@@ -152,8 +153,17 @@ class MainTrainingTests(unittest.TestCase):
                     capability_config=CapabilityConfig(count=1, database=str(database)),
                     training_config=training_config,
                     agents_policy="Doubt everything",
+                    stage_callback=lambda stage, status, details: progress.append((stage, status, details)),
                 )
             self.assertTrue(result["passed"])
+            self.assertTrue(any(
+                stage == "generate" and (details or {}).get("completed") == 2
+                for stage, _, details in progress
+            ))
+            self.assertTrue(any(
+                stage == "answer" and (details or {}).get("completed") == 2
+                for stage, _, details in progress
+            ))
             self.assertEqual(result["improvement_threshold"], 95)
             self.assertEqual(regression_run.call_args.kwargs["regression_std_dev"], 2.0)
             train_run.assert_called_once()

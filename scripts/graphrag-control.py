@@ -10,8 +10,10 @@ import sys
 from pathlib import Path
 
 from wikitron.env import read_env_file
+from wikitron.progress import format_progress
 from wikitron.rag_process import (
     RagProcessError,
+    progress_job,
     restart_job,
     start_job,
     status_job,
@@ -52,7 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--method", choices=("standard", "fast"), default="standard")
     parser.add_argument("--stop-timeout", type=float, default=30.0)
     commands = parser.add_subparsers(dest="control_command", required=True)
-    for name in ("start", "stop", "restart", "refresh", "status"):
+    for name in ("start", "stop", "restart", "refresh", "status", "progress"):
         command_parser = commands.add_parser(name)
         command_parser.add_argument("--stop-timeout", type=float, default=argparse.SUPPRESS)
     return parser
@@ -81,6 +83,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.control_command == "stop":
             state = stop_job(workspace, timeout=args.stop_timeout)
+        elif args.control_command == "progress":
+            report = progress_job(workspace)
+            print(format_progress(report), file=sys.stderr)
+            print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
+            return 0
         else:
             state = status_job(workspace)
         print(json.dumps(state, ensure_ascii=False, indent=2, default=str))

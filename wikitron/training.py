@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any, Callable, Mapping
 
 from .config import TrainingConfig
+from .progress import read_progress_log
 from .model_input import resolve_model_input
 from .resources import CommandError, run_command
 
@@ -80,9 +84,34 @@ def _prepare_config(config: TrainingConfig) -> TrainingConfig:
     return replace(config, model_path=str(result.path))
 
 
-def train(config: TrainingConfig) -> Path:
+def _watch_trainer_progress(
+    log_path: Path,
+    callback: Callable[[Mapping[str, Any]], None],
+    stop: threading.Event,
+) -> None:
+    while not stop.wait(0.5):
+        report = read_progress_log(log_path)
+        if report is not None and report.get("component") == "lora":
+            callback(report)
+
+
+def train(
+    config: TrainingConfig,
+    *,
+    progress_callback: Callable[[Mapping[str, Any]], None] | None = None,
+) -> Path:
     """Run training with bounded time and return the expected adapter path."""
 
+    if progress_callback is not None:
+        output = Path(config.output_prefix)
+        if not output.is_absolute():
+            output = Path(config.working_directory) / output
+        result = train_with_deadline(
+            config,
+            log_path=Path(f"{output}.trainer.log"),
+            progress_callback=progress_callback,
+        )
+        return result.adapter
     config = _prepare_config(config)
     output = Path(config.output_prefix)
     if not output.is_absolute():
@@ -112,6 +141,7 @@ def train_with_deadline(
     deadline: float | None = None,
     resume: bool = False,
     log_path: str | Path | None = None,
+    progress_callback: Callable[[Mapping[str, Any]], None] | None = None,
 ) -> TrainingRunResult:
     """Run the trainer, sending SIGTERM at the deadline so it can save a resume state."""
 
@@ -123,19 +153,34 @@ def train_with_deadline(
     command = build_trainer_command(config)
     if resume:
         command.append("--resume")
+    trainer_log = Path(log_path) if log_path is not None else None
     log_handle = None
+    paused = False
+    completed = False
+    stop_watcher = threading.Event()
+    watcher = None
+    if progress_callback is not None:
+        progress_callback({"component": "lora", "stage": "train", "status": "running"})
     try:
-        if log_path is not None:
-            log_path = Path(log_path)
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            log_handle = log_path.open("a", encoding="utf-8")
+        if trainer_log is not None:
+            trainer_log.parent.mkdir(parents=True, exist_ok=True)
+            log_handle = trainer_log.open("a", encoding="utf-8")
+        if progress_callback is not None and trainer_log is not None:
+            watcher = threading.Thread(
+                target=_watch_trainer_progress,
+                args=(trainer_log, progress_callback, stop_watcher),
+                daemon=True,
+            )
+            watcher.start()
+        environment = os.environ.copy()
+        environment["GGML_OPT_LINE_PROGRESS"] = "1"
         process = subprocess.Popen(
             command,
             cwd=config.working_directory,
+            env=environment,
             stdout=log_handle if log_handle is not None else None,
             stderr=subprocess.STDOUT if log_handle is not None else None,
         )
-        paused = False
         while True:
             timeout = None if deadline is None else max(0.0, deadline - time.time())
             try:
@@ -154,9 +199,22 @@ def train_with_deadline(
             return TrainingRunResult(adapter_path(config), False, True, returncode)
         if returncode:
             raise CommandError(f"trainer failed with exit code {returncode}")
+        completed = True
         return TrainingRunResult(adapter_path(config), True, False, returncode)
     except OSError as exc:
         raise CommandError(f"could not start trainer: {exc}") from exc
     finally:
+        stop_watcher.set()
+        if watcher is not None:
+            watcher.join(timeout=1)
+        if progress_callback is not None:
+            report = read_progress_log(trainer_log) if trainer_log is not None else {}
+            report = dict(report or {})
+            report.update({
+                "component": "lora",
+                "stage": "train",
+                "status": "paused" if paused else "completed" if completed else "failed",
+            })
+            progress_callback(report)
         if log_handle is not None:
             log_handle.close()

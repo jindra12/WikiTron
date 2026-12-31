@@ -615,6 +615,9 @@ def run_main_training(
                 if stage_callback is not None:
                     stage_callback(stage, status, details)
 
+            def training_progress(payload: Mapping[str, Any]) -> None:
+                notify("train", str(payload.get("status", "running")), payload)
+
             def write_baseline() -> None:
                 write_jsonl(
                     output_dir / "baseline.jsonl",
@@ -630,7 +633,10 @@ def run_main_training(
             def pause(stage: str, reason: str) -> dict[str, Any]:
                 write_baseline()
                 store.mark_paused(run_id)
-                notify(stage, "paused", {"reason": reason, "run_id": run_id})
+                details: dict[str, Any] = {"reason": reason, "run_id": run_id}
+                if stage in {"generate", "answer"}:
+                    details.update({"completed": len(examples), "total": question_count})
+                notify(stage, "paused", details)
                 return {
                     "paused": True,
                     "stage": stage,
@@ -644,7 +650,7 @@ def run_main_training(
             def expired() -> bool:
                 return deadline is not None and time.time() >= deadline
 
-            notify("generate", "running")
+            notify("generate", "running", {"completed": len(examples), "total": question_count})
             while len(examples) < question_count:
                 if expired():
                     return pause("generate", "window ended during question generation")
@@ -682,13 +688,17 @@ def run_main_training(
                         run_id, index, item, baseline_answer, verdict, speed=baseline_speed
                     )
                     examples.append({**item, "baseline_answer": baseline_answer, "baseline_verdict": verdict})
+                    notify("generate", "running", {"completed": len(examples), "total": question_count})
                     if expired():
                         return pause("generate", "window ended during baseline grading")
                 write_baseline()
                 weak_areas = _weak_areas(examples)
-            notify("generate", "completed")
+            notify("generate", "completed", {"completed": len(examples), "total": question_count})
 
-            notify("answer", "running")
+            notify("answer", "running", {
+                "completed": sum("candidate_answer" in item for item in examples),
+                "total": question_count,
+            })
             for index, item in enumerate(examples):
                 if "candidate_answer" in item:
                     continue
@@ -708,9 +718,13 @@ def run_main_training(
                 )
                 examples[index]["candidate_answer"] = rag_answer
                 examples[index]["candidate_verdict"] = verdict
+                notify("answer", "running", {
+                    "completed": sum("candidate_answer" in item for item in examples),
+                    "total": question_count,
+                })
                 if expired():
                     return pause("answer", "window ended during AGENTS/RAG grading")
-            notify("answer", "completed")
+            notify("answer", "completed", {"completed": question_count, "total": question_count})
 
             baseline_ratings = [item["baseline_verdict"]["rating"] for item in examples]
             candidate_ratings = [item["candidate_verdict"]["rating"] for item in examples]
@@ -745,10 +759,14 @@ def run_main_training(
                         notify("train", "completed", {"resumed": True})
                     else:
                         if deadline is None:
-                            adapter = str(train(training))
+                            adapter = str(train(training, progress_callback=training_progress))
                         else:
                             training_result = train_with_deadline(
-                                training, deadline=deadline, resume=checkpoint_exists(training)
+                                training,
+                                deadline=deadline,
+                                resume=checkpoint_exists(training),
+                                log_path=output_dir / "trainer.log",
+                                progress_callback=training_progress,
                             )
                             if training_result.paused:
                                 return pause("train", "window ended; LoRA checkpoint saved")
