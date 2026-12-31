@@ -83,6 +83,36 @@ class RagProcessTests(unittest.TestCase):
                 stop_job(workspace, timeout=5)
             self.assertEqual(status_job(workspace)["status"], "stopped")
 
+    def test_unobtrusive_job_persists_state_and_stops(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / "rag" / "large"
+            settings = {
+                "enabled": True,
+                "router_url": "http://127.0.0.1:1",
+                "yield_seconds": 0.1,
+                "poll_seconds": 0.05,
+            }
+            try:
+                start_job(
+                    workspace,
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    cwd=ROOT,
+                    payload={"unobtrusive": settings},
+                )
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    state = status_job(workspace)
+                    if state.get("unobtrusive", {}).get("status") == "running":
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail(f"supervised job did not start: {status_job(workspace)}")
+                stopped = stop_job(workspace, timeout=5)
+                self.assertEqual(stopped["status"], "stopped")
+                self.assertEqual(stopped["unobtrusive"]["status"], "stopped")
+            finally:
+                stop_job(workspace, timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

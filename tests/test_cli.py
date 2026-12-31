@@ -59,11 +59,17 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(main([
                     "--config", str(config_path), "init-rag", "--size", "medium",
                     "--articles", "2", "--concurrent-requests", "7", "--skip-index",
+                    "--no-unobtrusive", "--unobtrusive-router-url", "http://router.test",
+                    "--unobtrusive-yield-seconds", "12", "--unobtrusive-poll-seconds", "1",
                 ]), 0)
             config = initialize.call_args.args[0]
             self.assertEqual(config.size, "medium")
             self.assertEqual(config.articles, 2)
             self.assertEqual(config.concurrent_requests, 7)
+            self.assertFalse(config.unobtrusive)
+            self.assertEqual(config.unobtrusive_router_url, "http://router.test")
+            self.assertEqual(config.unobtrusive_yield_seconds, 12)
+            self.assertEqual(config.unobtrusive_poll_seconds, 1)
             self.assertEqual(config.api_base, "http://127.0.0.1:10110/v1")
             self.assertEqual(config.model, "chonk")
             self.assertEqual(config.api_key_env, "WIKITRON_VALIDATOR_API_KEY")

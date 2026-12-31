@@ -148,6 +148,10 @@ def _rag_manifest(
             "method": config.method,
             "concurrent_requests": config.concurrent_requests,
             "api_base": config.api_base,
+            "unobtrusive": config.unobtrusive,
+            "unobtrusive_router_url": config.unobtrusive_router_url,
+            "unobtrusive_yield_seconds": config.unobtrusive_yield_seconds,
+            "unobtrusive_poll_seconds": config.unobtrusive_poll_seconds,
         },
         "sources": {
             "urls": source.get("urls", []),

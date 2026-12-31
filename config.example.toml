@@ -95,6 +95,16 @@ api_base = ""
 # Used when use_validator = false; the validator key is used otherwise.
 api_key_env = "GRAPHRAG_API_KEY"
 timeout_seconds = 86400
+# Optional chat-priority supervision for managed GraphRAG jobs. When unset,
+# loopback API endpoints enable it automatically; external APIs stay unmanaged.
+# Set true to enable it for any endpoint, or false to disable it explicitly.
+# unobtrusive = true
+# A loopback api_base supplies the router URL; otherwise the local default is used.
+unobtrusive_router_url = ""
+# After chat activity, RAG yields for 15 minutes before checking for chat again.
+unobtrusive_yield_seconds = 900
+# How often the supervisor checks the router while RAG is running.
+unobtrusive_poll_seconds = 5
 
 [training]
 # A local GGUF path or a Hugging Face namespace/repo ID.

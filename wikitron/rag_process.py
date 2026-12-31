@@ -19,6 +19,7 @@ STATE_VERSION = 1
 STATE_FILENAME = "process.json"
 RESULT_FILENAME = "process-result.json"
 LOG_FILENAME = "process.log"
+UNOBTRUSIVE_FILENAME = "unobtrusive.json"
 
 _CHILD_PROCESSES: dict[int, subprocess.Popen] = {}
 
@@ -57,6 +58,23 @@ def _read_json(path: Path) -> dict | None:
     if not isinstance(value, dict):
         raise RagProcessError(f"process metadata is not an object: {path}")
     return value
+
+
+def _set_unobtrusive_status(workspace: Path, status: str) -> None:
+    path = Path(workspace) / UNOBTRUSIVE_FILENAME
+    state = _read_json(path)
+    if state is None:
+        return
+    state["status"] = status
+    state["updated_at"] = _now()
+    write_json_atomic(path, state)
+
+
+def _with_unobtrusive(workspace: Path, state: dict) -> dict:
+    unobtrusive = _read_json(Path(workspace) / UNOBTRUSIVE_FILENAME)
+    if unobtrusive is not None:
+        state["unobtrusive"] = unobtrusive
+    return state
 
 
 def state_path(workspace: Path) -> Path:
@@ -133,6 +151,7 @@ def start_job(
         raise RagProcessError(f"RAG process is already running with PID {existing['pid']}")
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "progress.json").unlink(missing_ok=True)
+    (workspace / UNOBTRUSIVE_FILENAME).unlink(missing_ok=True)
     run_id = uuid.uuid4().hex
     job_path = workspace / f"process-{run_id}.json"
     command = [str(job_path) if item == "{job}" else item for item in command]
@@ -201,7 +220,8 @@ def stop_job(workspace: Path, timeout: float = 30.0) -> dict:
             state["error"] = "process exited without a result"
             state["updated_at"] = _now()
             write_json_atomic(state_path(workspace), state)
-        return state
+            _set_unobtrusive_status(workspace, "failed")
+        return _with_unobtrusive(workspace, state)
     pid = state["pid"]
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
@@ -217,7 +237,8 @@ def stop_job(workspace: Path, timeout: float = 30.0) -> dict:
     state["stopped_at"] = _now()
     state["updated_at"] = _now()
     write_json_atomic(state_path(workspace), state)
-    return state
+    _set_unobtrusive_status(workspace, "stopped")
+    return _with_unobtrusive(workspace, state)
 
 
 def restart_job(
@@ -242,15 +263,15 @@ def status_job(workspace: Path) -> dict:
     workspace = Path(workspace).resolve()
     state = _load_state(workspace)
     if not state.get("pid"):
-        return state
+        return _with_unobtrusive(workspace, state)
     if _running(state):
         if state.get("status") != "running":
             state["status"] = "running"
             state["updated_at"] = _now()
             write_json_atomic(state_path(workspace), state)
-        return state
+        return _with_unobtrusive(workspace, state)
     if state.get("status") == "stopped":
-        return state
+        return _with_unobtrusive(workspace, state)
     result = _read_json(result_path(workspace))
     if result is not None and result.get("run_id") == state.get("run_id"):
         state["status"] = result.get("status", "failed")
@@ -265,7 +286,8 @@ def status_job(workspace: Path) -> dict:
     state["finished_at"] = _now()
     state["updated_at"] = _now()
     write_json_atomic(state_path(workspace), state)
-    return state
+    _set_unobtrusive_status(workspace, state.get("status", "failed"))
+    return _with_unobtrusive(workspace, state)
 
 
 def progress_job(workspace: Path) -> dict:
@@ -289,5 +311,7 @@ def progress_job(workspace: Path) -> dict:
         "run_id": state.get("run_id"),
         "status": status,
     }
+    if state.get("unobtrusive") is not None:
+        report["unobtrusive"] = state["unobtrusive"]
     write_progress(workspace / "progress.json", report)
     return report

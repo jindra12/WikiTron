@@ -84,6 +84,53 @@ model settings invalidates the checkpoint, while changing only concurrency prese
 managed run clears the stale `progress.json` report but retains `recovery.json`, output tables,
 and the LLM cache.
 
+### Optional unobtrusive mode (chat priority)
+
+For a loopback OpenAI-compatible endpoint, managed GraphRAG jobs use **unobtrusive mode** by
+default. It supervises only the RAG child process; it never pauses, resets, restarts, or cancels
+the llama-router and never cancels chat requests. GraphRAG completion and embedding calls carry
+the `X-WikiTron-RAG: 1` header, allowing the supervisor to distinguish them from chat in the
+router's inflight events. Requests without that tag are treated as chat, so other clients also
+receive priority.
+
+When a non-RAG request appears, the supervisor terminates the RAG child and waits **900 seconds
+(15 minutes)**. It then checks the router again and resumes the interrupted GraphRAG stage using
+the existing recovery checkpoints. If chat is still active at that check, RAG yields again for
+another 15 minutes. The supervisor remains alive during the wait, so this is an automatic resume,
+not a boot-time service. `start`, `restart`, and `refresh` are the only operations that start a
+job; nothing in WikiTron starts RAG when the computer starts. An explicit `stop` terminates the
+supervisor and cancels the pending resume.
+
+The behavior is configurable in `[rag]` in `config.toml`:
+
+```toml
+# Omit unobtrusive for automatic loopback detection, or set true/false explicitly.
+# unobtrusive = true
+unobtrusive_router_url = ""       # derived from api_base when empty
+unobtrusive_yield_seconds = 900
+unobtrusive_poll_seconds = 5
+```
+
+`unobtrusive = false` disables supervision, which is useful for external APIs. Setting it to
+`true` enables it for an external endpoint too; the supervisor then uses the local router by
+default, or the URL in `unobtrusive_router_url` when a different router should be observed. The
+equivalent `init-rag` options are `--unobtrusive` /
+`--no-unobtrusive`, `--unobtrusive-router-url`, `--unobtrusive-yield-seconds`, and
+`--unobtrusive-poll-seconds`. The same overrides are available on `graphrag-control.py` before
+the subcommand, for example:
+
+```bash
+pyenv exec python scripts/graphrag-control.py --workspace rag/large \
+  --no-unobtrusive start
+pyenv exec python scripts/graphrag-control.py --workspace rag/large \
+  --unobtrusive-yield-seconds 900 start
+```
+
+The workspace's gitignored `unobtrusive.json` records the current `running`, `yielded`, `stopped`,
+or terminal state, the router URL, and the next resume time. `graphrag-control.py status` includes
+this information, and `progress` includes it in the report. Supervisor messages are appended to
+`process.log`. Router snapshot failures are logged and do not stop the RAG child or the router.
+
 ### GraphRAG progress and context windows
 
 `progress.json` reports two different levels of progress. The top-level `completed`, `total`, and

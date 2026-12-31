@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 _STANDARD_FIELDS = {"id", "title", "text", "creation_date"}
+RAG_REQUEST_HEADER = "X-WikiTron-RAG"
+RAG_REQUEST_HEADER_VALUE = "1"
 _RECOVERY_VERSION = 1
 _RECOVERY_FILENAME = "recovery.json"
 _WORKFLOW_OUTPUTS = {
@@ -459,7 +461,30 @@ def install_progress_compat() -> None:
     index_cli.ConsoleWorkflowCallbacks = PersistentConsoleWorkflowCallbacks
 
 
+def install_request_header_compat() -> None:
+    """Tag GraphRAG LiteLLM calls so the router can distinguish them from chat."""
+
+    try:
+        import litellm
+    except ImportError:
+        return
+    for name in ("completion", "acompletion", "embedding", "aembedding"):
+        original = getattr(litellm, name, None)
+        if original is None or getattr(original, "_wikitron_rag_header", False):
+            continue
+
+        def wrapped(*args, _original=original, **kwargs):
+            headers = dict(kwargs.get("extra_headers") or {})
+            headers.setdefault(RAG_REQUEST_HEADER, RAG_REQUEST_HEADER_VALUE)
+            kwargs["extra_headers"] = headers
+            return _original(*args, **kwargs)
+
+        wrapped._wikitron_rag_header = True
+        setattr(litellm, name, wrapped)
+
+
 def main() -> None:
+    install_request_header_compat()
     install_flat_jsonl_compat()
     install_progress_compat()
     install_recovery_compat()

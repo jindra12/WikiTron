@@ -121,6 +121,15 @@ def build_parser() -> argparse.ArgumentParser:
     init_rag.add_argument("--embedding-model")
     init_rag.add_argument("--method", choices=("standard", "fast"))
     init_rag.add_argument("--concurrent-requests", type=int, help="GraphRAG concurrent requests (default: 2)")
+    init_rag.add_argument(
+        "--unobtrusive",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="chat-priority RAG supervision (default: automatic for local APIs)",
+    )
+    init_rag.add_argument("--unobtrusive-router-url", help="llama-swap base URL")
+    init_rag.add_argument("--unobtrusive-yield-seconds", type=float, help="yield cooldown in seconds")
+    init_rag.add_argument("--unobtrusive-poll-seconds", type=float, help="router polling interval")
     init_rag.add_argument("--api-base", help="OpenAI-compatible API base URL")
     init_rag.add_argument("--force", action="store_true", help="reconvert and reindex even when current")
     init_rag.add_argument("--skip-download", action="store_true")
@@ -591,6 +600,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "embedding_model",
                     "method",
                     "concurrent_requests",
+                    "unobtrusive",
+                    "unobtrusive_router_url",
+                    "unobtrusive_yield_seconds",
+                    "unobtrusive_poll_seconds",
                     "api_base",
                 )
                 if (value := getattr(args, name)) is not None

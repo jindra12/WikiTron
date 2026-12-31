@@ -247,6 +247,11 @@ class RagConfig:
     api_key_env: str = "GRAPHRAG_API_KEY"
     use_validator: bool = True
     timeout_seconds: float = 86400.0
+    # None auto-enables unobtrusive mode for loopback APIs.
+    unobtrusive: bool | None = None
+    unobtrusive_router_url: str = ""
+    unobtrusive_yield_seconds: float = 900.0
+    unobtrusive_poll_seconds: float = 5.0
 
     def validate(self) -> None:
         if self.size not in RAG_BUNDLE_SIZES:
@@ -267,6 +272,14 @@ class RagConfig:
             raise ValueError("rag concurrent_requests must be a positive integer")
         if self.timeout_seconds <= 0:
             raise ValueError("rag timeout_seconds must be positive")
+        if self.unobtrusive is not None and not isinstance(self.unobtrusive, bool):
+            raise ValueError("rag unobtrusive must be a boolean or null")
+        if not isinstance(self.unobtrusive_router_url, str):
+            raise ValueError("rag unobtrusive_router_url must be a string")
+        for name in ("unobtrusive_yield_seconds", "unobtrusive_poll_seconds"):
+            value = getattr(self, name)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+                raise ValueError(f"rag {name} must be a positive number")
 
     @classmethod
     def from_dict(cls, values: Mapping[str, Any]) -> "RagConfig":

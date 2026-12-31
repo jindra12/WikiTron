@@ -10,6 +10,7 @@ import traceback
 from pathlib import Path
 
 from .rag_process import _now, result_path, write_json_atomic
+from .unobtrusive import UnobtrusiveStopped, run_supervised
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -18,18 +19,41 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     job = json.loads(Path(args.job).read_text(encoding="utf-8"))
     workspace = Path(job["workspace"])
+    unobtrusive = (job.get("payload") or {}).get("unobtrusive") or {}
     try:
-        completed = subprocess.run(
-            job["command"],
-            cwd=job.get("cwd"),
-            env=os.environ.copy(),
-            check=False,
-        )
+        if unobtrusive.get("enabled"):
+            returncode = run_supervised(
+                job["command"],
+                cwd=job.get("cwd"),
+                env=os.environ.copy(),
+                settings=unobtrusive,
+                workspace=workspace,
+            )
+            status = "stopped" if returncode is None else (
+                "completed" if returncode == 0 else "failed"
+            )
+        else:
+            completed = subprocess.run(
+                job["command"],
+                cwd=job.get("cwd"),
+                env=os.environ.copy(),
+                check=False,
+            )
+            returncode = completed.returncode
+            status = "completed" if returncode == 0 else "failed"
         result = {
             "version": 1,
             "run_id": job["run_id"],
-            "status": "completed" if completed.returncode == 0 else "failed",
-            "returncode": completed.returncode,
+            "status": status,
+            "returncode": returncode,
+            "finished_at": _now(),
+        }
+    except UnobtrusiveStopped:
+        result = {
+            "version": 1,
+            "run_id": job["run_id"],
+            "status": "stopped",
+            "returncode": None,
             "finished_at": _now(),
         }
     except Exception as exc:
@@ -43,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             "finished_at": _now(),
         }
     write_json_atomic(result_path(workspace), result)
-    return 0 if result["status"] == "completed" else 1
+    return 0 if result["status"] in {"completed", "stopped"} else 1
 
 
 if __name__ == "__main__":
