@@ -58,11 +58,12 @@ class CliTests(unittest.TestCase):
             with patch("wikitron.cli.initialize_rag", return_value=result) as initialize:
                 self.assertEqual(main([
                     "--config", str(config_path), "init-rag", "--size", "medium",
-                    "--articles", "2", "--skip-index",
+                    "--articles", "2", "--concurrent-requests", "7", "--skip-index",
                 ]), 0)
             config = initialize.call_args.args[0]
             self.assertEqual(config.size, "medium")
             self.assertEqual(config.articles, 2)
+            self.assertEqual(config.concurrent_requests, 7)
             self.assertEqual(config.api_base, "http://127.0.0.1:10110/v1")
             self.assertEqual(config.model, "chonk")
             self.assertEqual(config.api_key_env, "WIKITRON_VALIDATOR_API_KEY")

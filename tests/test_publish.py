@@ -70,7 +70,10 @@ class PublishTests(unittest.TestCase):
         return workspace
 
     def _config(self, root: Path) -> RagConfig:
-        return RagConfig(root=str(root / "rag"), size="small", articles=1, model="new-model", embedding_model="new-embedding")
+        return RagConfig(
+            root=str(root / "rag"), size="small", articles=1, model="new-model",
+            embedding_model="new-embedding", concurrent_requests=7,
+        )
 
     def test_package_contains_data_prompts_metrics_and_exact_rag(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -145,6 +148,7 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(testing["baseline_rating"], 60)
             self.assertEqual(testing["candidate_rating"], 80)
             manifest = json.loads((package / "rag/manifest.json").read_text())
+            self.assertEqual(manifest["config"]["concurrent_requests"], 7)
             self.assertEqual(manifest["sources"]["urls"], ["https://example.test/wikipedia.xml.bz2"])
             self.assertNotIn("secret", (package / "rag/settings.yaml").read_text())
 

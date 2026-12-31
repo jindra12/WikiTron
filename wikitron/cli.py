@@ -120,6 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     init_rag.add_argument("--model")
     init_rag.add_argument("--embedding-model")
     init_rag.add_argument("--method", choices=("standard", "fast"))
+    init_rag.add_argument("--concurrent-requests", type=int, help="GraphRAG concurrent requests (default: 2)")
     init_rag.add_argument("--api-base", help="OpenAI-compatible API base URL")
     init_rag.add_argument("--force", action="store_true", help="reconvert and reindex even when current")
     init_rag.add_argument("--skip-download", action="store_true")
@@ -589,6 +590,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "model",
                     "embedding_model",
                     "method",
+                    "concurrent_requests",
                     "api_base",
                 )
                 if (value := getattr(args, name)) is not None

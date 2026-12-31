@@ -73,8 +73,10 @@ run. The script loads API credentials from the repository and workspace `.env` f
 writing them to the process metadata. `progress` reads the workflow report (or raw console
 counters for older runs) and writes an atomic `progress.json` report in the workspace.
 
-GraphRAG uses `concurrent_requests: 3` to stay below the router's request limit. The compatibility
-runner writes an atomic `recovery.json` checkpoint after every workflow. `restart` and `refresh`
+GraphRAG uses `concurrent_requests: 2` by default to stay below the router's request limit.
+Set `[rag] concurrent_requests` in `config.toml` or pass `--concurrent-requests N` to `init-rag`
+to override it. The compatibility runner writes an atomic `recovery.json` checkpoint after every
+workflow. `restart` and `refresh`
 skip completed workflows and rerun only the interrupted stage; GraphRAG's file cache remains
 enabled so completed LLM calls in that stage are reused. Existing `output/stats.json` checkpoints
 are also recognized when their output tables are present. Changing the input, indexing method, or

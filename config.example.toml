@@ -88,6 +88,7 @@ use_validator = true
 # The embedding model must be available at the validator endpoint.
 embedding_model = "text-embedding-3-large"
 method = "standard"
+concurrent_requests = 2
 # Optional overrides; CLI --api-base and --model take precedence.
 model = "gpt-4.1"
 api_base = ""

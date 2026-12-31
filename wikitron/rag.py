@@ -21,7 +21,7 @@ from .resources import run_command
 DUMP_ROOT = "https://dumps.wikimedia.org/enwiki/latest/"
 BUNDLE_SHARDS = {"small": 1, "medium": 2, "large": 5}
 CONVERSION_FORMAT_VERSION = 2
-GRAPHRAG_CONCURRENT_REQUESTS = 3
+GRAPHRAG_CONCURRENT_REQUESTS = 2
 _SHARD_NAME = re.compile(
     r"enwiki-latest-pages-articles-multistream(?P<number>\d+)\.xml-p\d+p\d+\.bz2$"
 )
@@ -192,10 +192,12 @@ def _set_input_settings(lines: list[str]) -> None:
         lines[insert_at:insert_at] = missing
 
 
-def _set_concurrent_requests(lines: list[str]) -> None:
+def _set_concurrent_requests(
+    lines: list[str], concurrent_requests: int = GRAPHRAG_CONCURRENT_REQUESTS
+) -> None:
     for index, line in enumerate(lines):
         if line.startswith("concurrent_requests:"):
-            lines[index] = f"concurrent_requests: {GRAPHRAG_CONCURRENT_REQUESTS}"
+            lines[index] = f"concurrent_requests: {concurrent_requests}"
             return
     insert_at = next(
         (
@@ -205,7 +207,7 @@ def _set_concurrent_requests(lines: list[str]) -> None:
         ),
         len(lines),
     )
-    lines.insert(insert_at, f"concurrent_requests: {GRAPHRAG_CONCURRENT_REQUESTS}")
+    lines.insert(insert_at, f"concurrent_requests: {concurrent_requests}")
 
 
 def _set_model_settings(lines: list[str], section: str, model: str, api_base: str) -> None:
@@ -246,7 +248,7 @@ def configure_settings(path: Path, config: RagConfig) -> None:
 
     lines = path.read_text(encoding="utf-8").splitlines()
     _set_input_settings(lines)
-    _set_concurrent_requests(lines)
+    _set_concurrent_requests(lines, config.concurrent_requests)
     _set_model_settings(lines, "completion_models", config.model, config.api_base)
     _set_model_settings(lines, "embedding_models", config.embedding_model, config.api_base)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

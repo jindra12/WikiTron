@@ -162,7 +162,7 @@ class GraphRAGRecoveryTests(unittest.TestCase):
             )
             self.assertEqual(changed.completed, set())
 
-    def test_both_settings_writers_set_concurrency_to_three(self):
+    def test_both_settings_writers_set_configurable_concurrency(self):
         settings = """completion_models:
   default:
     model: old
@@ -179,14 +179,26 @@ input:
                 path,
                 RagConfig(model="new", embedding_model="new", api_base=""),
             )
-            self.assertEqual(path.read_text(encoding="utf-8").count("concurrent_requests: 3"), 1)
+            self.assertEqual(path.read_text(encoding="utf-8").count("concurrent_requests: 2"), 1)
 
             path.write_text(settings, encoding="utf-8")
             configure_standalone_settings(
                 path,
                 {"model": "new", "embedding_model": "new", "api_base": ""},
             )
-            self.assertEqual(path.read_text(encoding="utf-8").count("concurrent_requests: 3"), 1)
+            self.assertEqual(path.read_text(encoding="utf-8").count("concurrent_requests: 2"), 1)
+
+            configure_settings(
+                path,
+                RagConfig(model="new", embedding_model="new", api_base="", concurrent_requests=7),
+            )
+            self.assertEqual(path.read_text(encoding="utf-8").count("concurrent_requests: 7"), 1)
+
+            configure_standalone_settings(
+                path,
+                {"model": "new", "embedding_model": "new", "api_base": "", "concurrent_requests": 5},
+            )
+            self.assertEqual(path.read_text(encoding="utf-8").count("concurrent_requests: 5"), 1)
 
 
 if __name__ == "__main__":

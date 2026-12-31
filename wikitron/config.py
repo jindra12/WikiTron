@@ -242,6 +242,7 @@ class RagConfig:
     model: str = "gpt-4.1"
     embedding_model: str = "text-embedding-3-large"
     method: str = "standard"
+    concurrent_requests: int = 2
     api_base: str = ""
     api_key_env: str = "GRAPHRAG_API_KEY"
     use_validator: bool = True
@@ -258,6 +259,12 @@ class RagConfig:
             raise ValueError("rag articles cannot be negative")
         if self.method not in {"standard", "fast"}:
             raise ValueError("rag method must be standard or fast")
+        if (
+            not isinstance(self.concurrent_requests, int)
+            or isinstance(self.concurrent_requests, bool)
+            or self.concurrent_requests <= 0
+        ):
+            raise ValueError("rag concurrent_requests must be a positive integer")
         if self.timeout_seconds <= 0:
             raise ValueError("rag timeout_seconds must be positive")
 

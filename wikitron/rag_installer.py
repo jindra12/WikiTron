@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-GRAPHRAG_CONCURRENT_REQUESTS = 3
+GRAPHRAG_CONCURRENT_REQUESTS = 2
 
 
 def _local_name(tag: str) -> str:
@@ -152,10 +152,12 @@ def _set_input_settings(lines: list[str]) -> None:
         lines[insert_at:insert_at] = missing
 
 
-def _set_concurrent_requests(lines: list[str]) -> None:
+def _set_concurrent_requests(
+    lines: list[str], concurrent_requests: int = GRAPHRAG_CONCURRENT_REQUESTS
+) -> None:
     for index, line in enumerate(lines):
         if line.startswith("concurrent_requests:"):
-            lines[index] = f"concurrent_requests: {GRAPHRAG_CONCURRENT_REQUESTS}"
+            lines[index] = f"concurrent_requests: {concurrent_requests}"
             return
     insert_at = next(
         (
@@ -165,7 +167,7 @@ def _set_concurrent_requests(lines: list[str]) -> None:
         ),
         len(lines),
     )
-    lines.insert(insert_at, f"concurrent_requests: {GRAPHRAG_CONCURRENT_REQUESTS}")
+    lines.insert(insert_at, f"concurrent_requests: {concurrent_requests}")
 
 
 def _set_model_settings(lines: list[str], section: str, model: str, api_base: str) -> None:
@@ -200,7 +202,9 @@ def _set_model_settings(lines: list[str], section: str, model: str, api_base: st
 def configure_settings(path: Path, config: dict) -> None:
     lines = path.read_text(encoding="utf-8").splitlines()
     _set_input_settings(lines)
-    _set_concurrent_requests(lines)
+    _set_concurrent_requests(
+        lines, config.get("concurrent_requests", GRAPHRAG_CONCURRENT_REQUESTS)
+    )
     _set_model_settings(lines, "completion_models", config["model"], config.get("api_base", ""))
     _set_model_settings(
         lines, "embedding_models", config["embedding_model"], config.get("api_base", "")
@@ -225,10 +229,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", help="directory for the rebuilt GraphRAG workspace")
     parser.add_argument("--skip-index", action="store_true")
+    parser.add_argument("--concurrent-requests", type=int)
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parent
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     config = manifest["config"]
+    if args.concurrent_requests is not None:
+        if args.concurrent_requests <= 0:
+            parser.error("--concurrent-requests must be a positive integer")
+        config["concurrent_requests"] = args.concurrent_requests
     workspace = Path(args.workspace) if args.workspace else root / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     input_path = workspace / "input" / "wikipedia.jsonl"

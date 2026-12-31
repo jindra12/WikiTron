@@ -7,6 +7,7 @@ export PATH="$PYENV_ROOT/bin:$PATH"
 
 RAG_SIZE="small"
 RAG_ARTICLES=""
+RAG_CONCURRENT_REQUESTS=""
 SKIP_RAG=0
 SKIP_INDEX=0
 SKIP_DOWNLOAD=0
@@ -27,6 +28,7 @@ Usage: ./install.sh [options]
 Options:
   --rag-size small|medium|large  Wikipedia bundle preset (default: small)
   --rag-articles N               Maximum articles; 0 means all selected articles
+  --rag-concurrent-requests N    GraphRAG concurrent requests (default: 2)
   --skip-rag                     Install Python/GraphRAG without initializing RAG
   --skip-index                   Download and convert Wikipedia without indexing
   --skip-download                Reuse files already in the RAG workspace
@@ -54,6 +56,11 @@ while [[ $# -gt 0 ]]; do
     --rag-articles)
       [[ $# -ge 2 ]] || { echo "--rag-articles requires a value" >&2; exit 2; }
       RAG_ARTICLES="$2"
+      shift 2
+      ;;
+    --rag-concurrent-requests)
+      [[ $# -ge 2 ]] || { echo "--rag-concurrent-requests requires a value" >&2; exit 2; }
+      RAG_CONCURRENT_REQUESTS="$2"
       shift 2
       ;;
     --validator-url)
@@ -99,6 +106,10 @@ case "$RAG_SIZE" in
 esac
 if [[ -n "$RAG_ARTICLES" && ! "$RAG_ARTICLES" =~ ^[0-9]+$ ]]; then
   echo "--rag-articles must be a non-negative integer" >&2
+  exit 2
+fi
+if [[ -n "$RAG_CONCURRENT_REQUESTS" && ! "$RAG_CONCURRENT_REQUESTS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "--rag-concurrent-requests must be a positive integer" >&2
   exit 2
 fi
 if ! command -v pyenv >/dev/null 2>&1; then
@@ -157,6 +168,7 @@ fi
 if [[ "$SKIP_RAG" -eq 0 ]]; then
   args=(init-rag --size "$RAG_SIZE")
   [[ -z "$RAG_ARTICLES" ]] || args+=(--articles "$RAG_ARTICLES")
+  [[ -z "$RAG_CONCURRENT_REQUESTS" ]] || args+=(--concurrent-requests "$RAG_CONCURRENT_REQUESTS")
   [[ "$SKIP_INDEX" -eq 0 ]] || args+=(--skip-index)
   [[ "$SKIP_DOWNLOAD" -eq 0 ]] || args+=(--skip-download)
   config_args=()

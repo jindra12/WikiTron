@@ -146,6 +146,7 @@ def _rag_manifest(
             "model": config.model,
             "embedding_model": config.embedding_model,
             "method": config.method,
+            "concurrent_requests": config.concurrent_requests,
             "api_base": config.api_base,
         },
         "sources": {

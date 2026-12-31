@@ -7,6 +7,7 @@ from wikitron.config import (
     ClientConfig,
     DatasetConfig,
     RetrieverConfig,
+    RagConfig,
     Settings,
     TrainingConfig,
     load_config,
@@ -49,6 +50,14 @@ class ConfigTests(unittest.TestCase):
             DatasetConfig(base_prompt_set_size=0).validate()
         with self.assertRaises(ValueError):
             DatasetConfig(topics=()).validate()
+
+    def test_rag_concurrency_validation(self):
+        config = RagConfig.from_dict({"concurrent_requests": 4})
+        config.validate()
+        self.assertEqual(config.concurrent_requests, 4)
+        for value in (0, -1, "2", True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                RagConfig(concurrent_requests=value).validate()
 
     def test_training_resources_and_validation(self):
         config = TrainingConfig.from_dict(
