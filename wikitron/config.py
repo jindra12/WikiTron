@@ -250,7 +250,7 @@ class RagConfig:
     # None auto-enables unobtrusive mode for loopback APIs.
     unobtrusive: bool | None = None
     unobtrusive_router_url: str = ""
-    unobtrusive_yield_seconds: float = 900.0
+    unobtrusive_yield_seconds: float = 120.0
     unobtrusive_poll_seconds: float = 5.0
 
     def validate(self) -> None:

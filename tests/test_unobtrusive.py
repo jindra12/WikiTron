@@ -51,7 +51,7 @@ class UnobtrusiveTests(unittest.TestCase):
         settings = resolve_settings(local)
         self.assertTrue(settings["enabled"])
         self.assertEqual(settings["router_url"], "http://127.0.0.1:10110")
-        self.assertEqual(settings["yield_seconds"], 900)
+        self.assertEqual(settings["yield_seconds"], 120)
 
         external = RagConfig(api_base="https://api.example.test/v1")
         self.assertFalse(resolve_settings(external)["enabled"])

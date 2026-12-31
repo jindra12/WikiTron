@@ -93,10 +93,10 @@ the `X-WikiTron-RAG: 1` header, allowing the supervisor to distinguish them from
 router's inflight events. Requests without that tag are treated as chat, so other clients also
 receive priority.
 
-When a non-RAG request appears, the supervisor terminates the RAG child and waits **900 seconds
-(15 minutes)**. It then checks the router again and resumes the interrupted GraphRAG stage using
+When a non-RAG request appears, the supervisor terminates the RAG child and waits **120 seconds
+(2 minutes)**. It then checks the router again and resumes the interrupted GraphRAG stage using
 the existing recovery checkpoints. If chat is still active at that check, RAG yields again for
-another 15 minutes. The supervisor remains alive during the wait, so this is an automatic resume,
+another 2 minutes. The supervisor remains alive during the wait, so this is an automatic resume,
 not a boot-time service. `start`, `restart`, and `refresh` are the only operations that start a
 job; nothing in WikiTron starts RAG when the computer starts. An explicit `stop` terminates the
 supervisor and cancels the pending resume.
@@ -107,7 +107,7 @@ The behavior is configurable in `[rag]` in `config.toml`:
 # Omit unobtrusive for automatic loopback detection, or set true/false explicitly.
 # unobtrusive = true
 unobtrusive_router_url = ""       # derived from api_base when empty
-unobtrusive_yield_seconds = 900
+unobtrusive_yield_seconds = 120
 unobtrusive_poll_seconds = 5
 ```
 
@@ -123,7 +123,7 @@ the subcommand, for example:
 pyenv exec python scripts/graphrag-control.py --workspace rag/large \
   --no-unobtrusive start
 pyenv exec python scripts/graphrag-control.py --workspace rag/large \
-  --unobtrusive-yield-seconds 900 start
+  --unobtrusive-yield-seconds 120 start
 ```
 
 The workspace's gitignored `unobtrusive.json` records the current `running`, `yielded`, `stopped`,

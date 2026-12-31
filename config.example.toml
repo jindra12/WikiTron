@@ -101,8 +101,8 @@ timeout_seconds = 86400
 # unobtrusive = true
 # A loopback api_base supplies the router URL; otherwise the local default is used.
 unobtrusive_router_url = ""
-# After chat activity, RAG yields for 15 minutes before checking for chat again.
-unobtrusive_yield_seconds = 900
+# After chat activity, RAG yields for 2 minutes before checking for chat again.
+unobtrusive_yield_seconds = 120
 # How often the supervisor checks the router while RAG is running.
 unobtrusive_poll_seconds = 5
 
