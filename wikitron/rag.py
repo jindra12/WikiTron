@@ -210,6 +210,22 @@ def _set_concurrent_requests(
     lines.insert(insert_at, f"concurrent_requests: {concurrent_requests}")
 
 
+def _set_chunking_size(lines: list[str], chunk_size: int) -> None:
+    try:
+        start, end = _section_bounds(lines, "chunking")
+    except (ValueError, RagError):
+        lines.extend(["chunking:", f"  size: {chunk_size}"])
+        return
+    index = next(
+        (index for index in range(start, end) if lines[index].startswith("  size:")),
+        None,
+    )
+    if index is None:
+        lines.insert(start + 1, f"  size: {chunk_size}")
+    else:
+        lines[index] = f"  size: {chunk_size}"
+
+
 def _set_model_settings(lines: list[str], section: str, model: str, api_base: str) -> None:
     start, end = _section_bounds(lines, section)
     model_id = next(
@@ -249,6 +265,7 @@ def configure_settings(path: Path, config: RagConfig) -> None:
     lines = path.read_text(encoding="utf-8").splitlines()
     _set_input_settings(lines)
     _set_concurrent_requests(lines, config.concurrent_requests)
+    _set_chunking_size(lines, config.chunk_size)
     _set_model_settings(lines, "completion_models", config.model, config.api_base)
     _set_model_settings(lines, "embedding_models", config.embedding_model, config.api_base)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

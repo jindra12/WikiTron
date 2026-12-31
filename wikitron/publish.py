@@ -147,6 +147,7 @@ def _rag_manifest(
             "embedding_model": config.embedding_model,
             "method": config.method,
             "concurrent_requests": config.concurrent_requests,
+            "chunk_size": config.chunk_size,
             "api_base": config.api_base,
             "unobtrusive": config.unobtrusive,
             "unobtrusive_router_url": config.unobtrusive_router_url,
@@ -456,6 +457,8 @@ def build_package(
     rag_dir.mkdir()
     shutil.copy2(Path(__file__).with_name("rag_installer.py"), rag_dir / "install.py")
     shutil.copy2(Path(__file__).with_name("graphrag_compat.py"), rag_dir / "graphrag_compat.py")
+    shutil.copy2(Path(__file__).with_name("item_checkpoints.py"), rag_dir / "item_checkpoints.py")
+    shutil.copy2(Path(__file__).with_name("progress.py"), rag_dir / "progress.py")
     (rag_dir / "install.py").chmod(0o755)
     _write_json(rag_dir / "manifest.json", rag_manifest)
     (rag_dir / "requirements.txt").write_text(

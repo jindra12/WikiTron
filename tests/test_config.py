@@ -59,6 +59,13 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 RagConfig(concurrent_requests=value).validate()
 
+    def test_rag_chunk_size_defaults_and_validation(self):
+        self.assertEqual(RagConfig().chunk_size, 262144)
+        self.assertEqual(RagConfig.from_dict({"chunk_size": 8192}).chunk_size, 8192)
+        for value in (0, -1, "256k", True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                RagConfig(chunk_size=value).validate()
+
     def test_training_resources_and_validation(self):
         config = TrainingConfig.from_dict(
             {"resources": {"threads": 2, "context_size": 128, "batch_size": 64, "ubatch_size": 32}}

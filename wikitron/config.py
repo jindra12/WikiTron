@@ -243,6 +243,7 @@ class RagConfig:
     embedding_model: str = "text-embedding-3-large"
     method: str = "standard"
     concurrent_requests: int = 2
+    chunk_size: int = 262144
     api_base: str = ""
     api_key_env: str = "GRAPHRAG_API_KEY"
     use_validator: bool = True
@@ -272,6 +273,12 @@ class RagConfig:
             raise ValueError("rag concurrent_requests must be a positive integer")
         if self.timeout_seconds <= 0:
             raise ValueError("rag timeout_seconds must be positive")
+        if (
+            not isinstance(self.chunk_size, int)
+            or isinstance(self.chunk_size, bool)
+            or self.chunk_size <= 0
+        ):
+            raise ValueError("rag chunk_size must be a positive integer")
         if self.unobtrusive is not None and not isinstance(self.unobtrusive, bool):
             raise ValueError("rag unobtrusive must be a boolean or null")
         if not isinstance(self.unobtrusive_router_url, str):

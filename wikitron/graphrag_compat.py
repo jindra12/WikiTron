@@ -9,6 +9,21 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    from .item_checkpoints import (
+        ItemCheckpointStore,
+        current_item_checkpoint_store,
+        install_item_checkpoint_compat,
+        item_checkpoint_context,
+    )
+except ImportError:
+    from item_checkpoints import (
+        ItemCheckpointStore,
+        current_item_checkpoint_store,
+        install_item_checkpoint_compat,
+        item_checkpoint_context,
+    )
 from typing import Any
 
 _STANDARD_FIELDS = {"id", "title", "text", "creation_date"}
@@ -244,8 +259,16 @@ class RecoverablePipeline:
         async def run(config: Any, context: Any):
             self._recovery.start(name)
             try:
-                result = await workflow(config, context)
-                await _persist_context(context)
+                if name == "extract_graph" and self._recovery.signature:
+                    with ItemCheckpointStore(
+                        self._recovery.workspace / "item_checkpoints.sqlite3",
+                        self._recovery.signature,
+                    ) as store, item_checkpoint_context(store):
+                        result = await workflow(config, context)
+                        await _persist_context(context)
+                else:
+                    result = await workflow(config, context)
+                    await _persist_context(context)
             except Exception as exc:
                 self._recovery.fail(name, exc)
                 raise
@@ -364,7 +387,10 @@ def install_progress_compat() -> None:
     if workspace is None:
         return
 
-    from .progress import ProgressReporter, make_progress, make_workflow_progress
+    try:
+        from .progress import ProgressReporter, make_progress, make_workflow_progress
+    except ImportError:
+        from progress import ProgressReporter, make_progress, make_workflow_progress
 
     reporter = ProgressReporter(workspace / "progress.json", "graphrag")
     pipeline_names: list[str] = []
@@ -422,6 +448,9 @@ def install_progress_compat() -> None:
             nonlocal stage_completed, stage_total
             super().progress(progress)
             stage_completed = progress.completed_items
+            store = current_item_checkpoint_store()
+            if current_stage == "extract_graph" and store is not None:
+                stage_completed = max(stage_completed or 0, store.count())
             stage_total = progress.total_items
             write(
                 current_stage,
@@ -488,6 +517,7 @@ def main() -> None:
     install_flat_jsonl_compat()
     install_progress_compat()
     install_recovery_compat()
+    install_item_checkpoint_compat()
     from graphrag.cli.main import app
 
     app()

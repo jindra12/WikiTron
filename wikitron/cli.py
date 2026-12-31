@@ -42,6 +42,20 @@ from .training import adapter_path, train
 from .verifiers import ChatVerifier, CommandVerifier
 
 
+def _chunk_size(value: str) -> int:
+    normalized = value.strip().lower()
+    multiplier = 1024 if normalized.endswith("k") else 1
+    if multiplier != 1:
+        normalized = normalized[:-1]
+    try:
+        size = int(normalized) * multiplier
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("chunk size must be an integer or K-suffixed value") from exc
+    if size <= 0:
+        raise argparse.ArgumentTypeError("chunk size must be positive")
+    return size
+
+
 def _add_model_options(parser: argparse.ArgumentParser, *, input_required: bool = False) -> None:
     parser.add_argument("--input-model", required=input_required, help="local GGUF path or Hugging Face namespace/repo")
     parser.add_argument("--model-file", help="GGUF filename within a Hugging Face repo")
@@ -121,6 +135,11 @@ def build_parser() -> argparse.ArgumentParser:
     init_rag.add_argument("--embedding-model")
     init_rag.add_argument("--method", choices=("standard", "fast"))
     init_rag.add_argument("--concurrent-requests", type=int, help="GraphRAG concurrent requests (default: 2)")
+    init_rag.add_argument(
+        "--chunk-size",
+        type=_chunk_size,
+        help="GraphRAG chunk tokens; accepts integers or K suffixes (default: 256k)",
+    )
     init_rag.add_argument(
         "--unobtrusive",
         action=argparse.BooleanOptionalAction,
@@ -600,6 +619,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "embedding_model",
                     "method",
                     "concurrent_requests",
+                    "chunk_size",
                     "unobtrusive",
                     "unobtrusive_router_url",
                     "unobtrusive_yield_seconds",

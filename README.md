@@ -75,7 +75,8 @@ counters for older runs) and writes an atomic `progress.json` report in the work
 
 GraphRAG uses `concurrent_requests: 2` by default to stay below the router's request limit.
 Set `[rag] concurrent_requests` in `config.toml` or pass `--concurrent-requests N` to `init-rag`
-to override it. The compatibility runner writes an atomic `recovery.json` checkpoint after every
+to override it. Set `[rag] chunk_size` or pass `--chunk-size 256k` to control GraphRAG text-unit
+size; the default is 262,144 tokens. The compatibility runner writes an atomic `recovery.json` checkpoint after every
 workflow. `restart` and `refresh`
 skip completed workflows and rerun only the interrupted stage; GraphRAG's file cache remains
 enabled so completed LLM calls in that stage are reused. Existing `output/stats.json` checkpoints
@@ -83,6 +84,13 @@ are also recognized when their output tables are present. Changing the input, in
 model settings invalidates the checkpoint, while changing only concurrency preserves it. A new
 managed run clears the stale `progress.json` report but retains `recovery.json`, output tables,
 and the LLM cache.
+
+GraphRAG extraction also writes `item_checkpoints.sqlite3` in the workspace. Each completed
+text unit stores its entity and relationship tables, so an interrupted `extract_graph` stage
+can reuse those results instead of repeating LLM calls. The store is scoped to the recovery
+signature; changing chunking, input, method, or model settings starts a fresh item store.
+Failed extractions are not marked complete and are retried. The SQLite file is persistent
+workspace state, not a temporary file.
 
 ### Optional unobtrusive mode (chat priority)
 
@@ -142,11 +150,19 @@ therefore does **not** mean the whole RAG index is complete: every workflow, inc
 must finish. The managed `progress` command preserves this workflow report and adds the current
 process state; older runs without a JSON report fall back to the raw log counter.
 
-GraphRAG chunking and the chat model's context window are separate settings. The large workspace
-uses 1,200-token chunks with 100-token overlap. A synthetic 1,200-token chunk formats to about
-2,936 tokens with the current extraction prompt. Among the 141 cached extraction responses
-available during recovery, the largest observed request used 4,682 prompt tokens and 17,901 total
-tokens; these are observations from existing calls, not a guarantee for every future prompt.
+GraphRAG chunking and the chat model's context window are separate settings. The default
+`[rag] chunk_size` is **262,144 tokens (256K)**; use `--chunk-size 256k` or another positive
+integer/K-suffixed value with `init-rag` to override it. The standalone installer accepts the
+same `--chunk-size` option. Existing workspaces retain their settings until `init-rag` is run
+again; changing the chunk size invalidates the old recovery signature and starts a fresh item
+checkpoint store. GraphRAG's chunking overlap remains configured in
+its workspace `settings.yaml`.
+
+A large chunk reduces the number of extraction calls, but it does not guarantee a one-week
+index. Actual runtime depends on model throughput, output/gleaning size, concurrency, caching,
+and unobtrusive yields. The 256K value is an optimization choice, not a claim that every
+formatted prompt fits in one model request; GraphRAG and the serving endpoint remain responsible
+for their own limits.
 
 The Oracle Chonk launcher configures 524,288 tokens, while the pinned model card and `params.json`
 describe a 1,048,576-token native window. Thus 512K is a serving choice for Chonk's general

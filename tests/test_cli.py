@@ -58,7 +58,7 @@ class CliTests(unittest.TestCase):
             with patch("wikitron.cli.initialize_rag", return_value=result) as initialize:
                 self.assertEqual(main([
                     "--config", str(config_path), "init-rag", "--size", "medium",
-                    "--articles", "2", "--concurrent-requests", "7", "--skip-index",
+                    "--articles", "2", "--concurrent-requests", "7", "--chunk-size", "256k", "--skip-index",
                     "--no-unobtrusive", "--unobtrusive-router-url", "http://router.test",
                     "--unobtrusive-yield-seconds", "12", "--unobtrusive-poll-seconds", "1",
                 ]), 0)
@@ -66,6 +66,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(config.size, "medium")
             self.assertEqual(config.articles, 2)
             self.assertEqual(config.concurrent_requests, 7)
+            self.assertEqual(config.chunk_size, 262144)
             self.assertFalse(config.unobtrusive)
             self.assertEqual(config.unobtrusive_router_url, "http://router.test")
             self.assertEqual(config.unobtrusive_yield_seconds, 12)

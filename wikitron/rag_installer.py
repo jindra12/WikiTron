@@ -16,6 +16,17 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 GRAPHRAG_CONCURRENT_REQUESTS = 2
+GRAPHRAG_CHUNK_SIZE = 262144
+
+
+def _chunk_size(value: str) -> int:
+    try:
+        number = int(value[:-1]) * 1024 if value.lower().endswith("k") else int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("chunk size must be an integer or K-suffixed value") from exc
+    if number <= 0:
+        raise argparse.ArgumentTypeError("chunk size must be positive")
+    return number
 
 
 def _local_name(tag: str) -> str:
@@ -170,6 +181,22 @@ def _set_concurrent_requests(
     lines.insert(insert_at, f"concurrent_requests: {concurrent_requests}")
 
 
+def _set_chunking_size(lines: list[str], chunk_size: int) -> None:
+    try:
+        start, end = _section_bounds(lines, "chunking")
+    except RuntimeError:
+        lines.extend(["chunking:", f"  size: {chunk_size}"])
+        return
+    index = next(
+        (index for index in range(start, end) if lines[index].startswith("  size:")),
+        None,
+    )
+    if index is None:
+        lines.insert(start + 1, f"  size: {chunk_size}")
+    else:
+        lines[index] = f"  size: {chunk_size}"
+
+
 def _set_model_settings(lines: list[str], section: str, model: str, api_base: str) -> None:
     start, end = _section_bounds(lines, section)
     model_id = next(
@@ -205,6 +232,7 @@ def configure_settings(path: Path, config: dict) -> None:
     _set_concurrent_requests(
         lines, config.get("concurrent_requests", GRAPHRAG_CONCURRENT_REQUESTS)
     )
+    _set_chunking_size(lines, config.get("chunk_size", GRAPHRAG_CHUNK_SIZE))
     _set_model_settings(lines, "completion_models", config["model"], config.get("api_base", ""))
     _set_model_settings(
         lines, "embedding_models", config["embedding_model"], config.get("api_base", "")
@@ -230,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", help="directory for the rebuilt GraphRAG workspace")
     parser.add_argument("--skip-index", action="store_true")
     parser.add_argument("--concurrent-requests", type=int)
+    parser.add_argument("--chunk-size", type=_chunk_size)
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parent
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
@@ -238,6 +267,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.concurrent_requests <= 0:
             parser.error("--concurrent-requests must be a positive integer")
         config["concurrent_requests"] = args.concurrent_requests
+    if args.chunk_size is not None:
+        if args.chunk_size <= 0:
+            parser.error("--chunk-size must be a positive integer")
+        config["chunk_size"] = args.chunk_size
     workspace = Path(args.workspace) if args.workspace else root / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     input_path = workspace / "input" / "wikipedia.jsonl"

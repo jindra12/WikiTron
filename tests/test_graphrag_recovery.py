@@ -180,6 +180,7 @@ input:
                 RagConfig(model="new", embedding_model="new", api_base=""),
             )
             self.assertEqual(path.read_text(encoding="utf-8").count("concurrent_requests: 2"), 1)
+            self.assertIn("size: 262144", path.read_text(encoding="utf-8"))
 
             path.write_text(settings, encoding="utf-8")
             configure_standalone_settings(
@@ -190,15 +191,22 @@ input:
 
             configure_settings(
                 path,
-                RagConfig(model="new", embedding_model="new", api_base="", concurrent_requests=7),
+                RagConfig(model="new", embedding_model="new", api_base="", concurrent_requests=7, chunk_size=8192),
             )
             self.assertEqual(path.read_text(encoding="utf-8").count("concurrent_requests: 7"), 1)
+            self.assertIn("size: 8192", path.read_text(encoding="utf-8"))
 
             configure_standalone_settings(
                 path,
                 {"model": "new", "embedding_model": "new", "api_base": "", "concurrent_requests": 5},
             )
             self.assertEqual(path.read_text(encoding="utf-8").count("concurrent_requests: 5"), 1)
+
+            configure_standalone_settings(
+                path,
+                {"model": "new", "embedding_model": "new", "api_base": "", "chunk_size": 8192},
+            )
+            self.assertIn("size: 8192", path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

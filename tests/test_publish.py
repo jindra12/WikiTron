@@ -119,7 +119,8 @@ class PublishTests(unittest.TestCase):
             for name in (
                 "README.md", "LICENSE", ".gitattributes", "AGENTS.md", "evaluation.json",
                 "data/train.jsonl", "data/test.jsonl", "data/regression.jsonl",
-                "prompts/training.md", "prompts/testing.md", "rag/install.py", "rag/graphrag_compat.py", "rag/manifest.json",
+                "prompts/training.md", "prompts/testing.md", "rag/install.py", "rag/graphrag_compat.py",
+                "rag/item_checkpoints.py", "rag/progress.py", "rag/manifest.json",
             ):
                 self.assertTrue((package / name).is_file(), name)
             self.assertEqual((package / adapter.name).read_bytes(), b"adapter")
@@ -149,6 +150,7 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(testing["candidate_rating"], 80)
             manifest = json.loads((package / "rag/manifest.json").read_text())
             self.assertEqual(manifest["config"]["concurrent_requests"], 7)
+            self.assertEqual(manifest["config"]["chunk_size"], 262144)
             self.assertEqual(manifest["sources"]["urls"], ["https://example.test/wikipedia.xml.bz2"])
             self.assertNotIn("secret", (package / "rag/settings.yaml").read_text())
 
