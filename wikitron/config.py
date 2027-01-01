@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -238,6 +239,7 @@ class RagConfig:
     size: str = "small"
     root: str = "rag"
     articles: int = 0
+    rag_time_budget_hours: float = 24.0
     category: str = "auto"
     category_count: int = 3
     dump_url: str = ""
@@ -246,6 +248,8 @@ class RagConfig:
     method: str = "standard"
     concurrent_requests: int = 2
     chunk_size: int = 262144
+    chunk_overlap: int = 100
+    chunk_encoding_model: str = "o200k_base"
     embedding_batch_size: int = 4
     max_gleanings: int = 0
     api_base: str = ""
@@ -267,6 +271,13 @@ class RagConfig:
             raise ValueError("rag api_key_env must be a string and use_validator must be boolean")
         if self.articles < 0:
             raise ValueError("rag articles cannot be negative")
+        if (
+            isinstance(self.rag_time_budget_hours, bool)
+            or not isinstance(self.rag_time_budget_hours, (int, float))
+            or not math.isfinite(self.rag_time_budget_hours)
+            or self.rag_time_budget_hours < 0
+        ):
+            raise ValueError("rag time budget must be a non-negative finite number")
         if not isinstance(self.category, str) or not self.category.strip():
             raise ValueError("rag category must be a non-empty string")
         if (
@@ -289,6 +300,15 @@ class RagConfig:
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"rag {name} must be a positive integer")
+        if (
+            not isinstance(self.chunk_overlap, int)
+            or isinstance(self.chunk_overlap, bool)
+            or self.chunk_overlap < 0
+            or self.chunk_overlap >= self.chunk_size
+        ):
+            raise ValueError("rag chunk_overlap must be non-negative and smaller than chunk_size")
+        if not isinstance(self.chunk_encoding_model, str) or not self.chunk_encoding_model.strip():
+            raise ValueError("rag chunk_encoding_model is required")
         if (
             not isinstance(self.max_gleanings, int)
             or isinstance(self.max_gleanings, bool)

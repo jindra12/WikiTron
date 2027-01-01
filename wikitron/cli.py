@@ -132,6 +132,13 @@ def build_parser() -> argparse.ArgumentParser:
     init_rag.add_argument("--root")
     init_rag.add_argument("--articles", type=int, help="maximum articles; 0 means all selected articles")
     init_rag.add_argument(
+        "--rag-time-budget-hours",
+        "--time-budget-hours",
+        dest="rag_time_budget_hours",
+        type=float,
+        help="RAG-only corpus planning budget in hours; 0 disables planning (default: 24)",
+    )
+    init_rag.add_argument(
         "--category",
         help="Wikipedia category, comma-separated categories, all, or auto (default: auto)",
     )
@@ -151,6 +158,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--chunk-size",
         type=_chunk_size,
         help="GraphRAG chunk tokens; accepts integers or K suffixes (default: 256k)",
+    )
+    init_rag.add_argument(
+        "--chunk-overlap",
+        type=int,
+        help="GraphRAG chunk overlap in tokens (default: 100)",
+    )
+    init_rag.add_argument(
+        "--chunk-encoding-model",
+        help="GraphRAG chunk tokenizer (default: o200k_base)",
     )
     init_rag.add_argument(
         "--embedding-batch-size",
@@ -661,6 +677,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "size",
                     "root",
                     "articles",
+                    "rag_time_budget_hours",
                     "category",
                     "category_count",
                     "dump_url",
@@ -669,6 +686,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "method",
                     "concurrent_requests",
                     "chunk_size",
+                    "chunk_overlap",
+                    "chunk_encoding_model",
                     "embedding_batch_size",
                     "max_gleanings",
                     "unobtrusive",

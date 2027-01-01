@@ -141,24 +141,51 @@ this information, and `progress` includes it in the report. Supervisor messages 
 
 ### Editable corpus and extraction parameters
 
-`[rag]` accepts `category`, `category_count`, `chunk_size`, `embedding_batch_size`, and
-`max_gleanings`. The defaults are `category = "auto"`, `category_count = 3`,
-`chunk_size = 262144`, `embedding_batch_size = 4`, and `max_gleanings = 0`.
-Use `category = "all"` for the complete selected dump, or a comma-separated value such as
-`category = "Medicine,Physics"` for an explicit corpus. Automatic mode asks the configured
-validator to choose categories using the lowest-rated subjects from the latest completed
-training or capability run. The selected categories are saved in `conversion.json` and the
-package manifest so rebuilding a package uses the same corpus. Main-training runs reuse a
-matching saved automatic selection, or resolve a new one from the model's saved weaknesses;
-the resulting list is stored on the run and reused when a paused run resumes.
+`[rag]` accepts `category`, `category_count`, `rag_time_budget_hours`, `chunk_size`,
+`chunk_overlap`, `chunk_encoding_model`, `embedding_batch_size`, and `max_gleanings`.
+The defaults are `category = "auto"`, `category_count = 3`, `rag_time_budget_hours = 24`,
+`chunk_size = 262144`, `chunk_overlap = 100`, `chunk_encoding_model = "o200k_base"`,
+`embedding_batch_size = 4`, and `max_gleanings = 0`. Use `category = "all"` for the complete
+selected dump, or a comma-separated value such as `category = "Medicine,Physics"` for an
+explicit corpus. Automatic mode asks the configured validator to choose categories using the
+lowest-rated subjects from the latest completed training or capability run. The validator
+also receives the RAG-only time budget and current indexing settings, and returns categories
+in priority order. The selected categories are saved in `conversion.json` and the package
+manifest so rebuilding a package uses the same corpus. Main-training runs reuse a matching
+saved automatic selection, or resolve a new one from the model's saved weaknesses; the
+resulting list is stored on the run and reused when a paused run resumes.
 
-Category filtering reads direct `[[Category:...]]` links from article wikitext; it does not
-recursively expand subcategories. Changing the category selection, chunk size, embedding
-batch size, or gleaning count invalidates the affected conversion/index checkpoint. The
-`init-rag` command exposes these as `--category`, `--category-count`, `--chunk-size`,
-`--embedding-batch-size`, and `--max-gleanings`; `install.sh` uses the corresponding
-`--rag-*` options. The standalone package installer accepts the same GraphRAG settings and
-uses the saved category selection.
+When a validator client is available and `rag_time_budget_hours` is greater than zero,
+`init-rag` runs the corpus-planning stage before conversion. The planner reads main-namespace
+articles, deduplicates page IDs across categories and shards, tokenizes with the configured
+tokenizer, and estimates conversion, embedding, extraction, and community-report costs. It
+writes the selected article IDs and estimate to `corpus_plan.json`; conversion and index
+checkpoints include the plan signature so a changed budget or corpus rebuilds the index.
+`articles` remains an optional hard cap, while `rag_time_budget_hours = 0` disables planning
+and preserves the original category/article-limit behavior.
+
+The planner uses `rag/<size>/cost_profile.json` when present. Its rates are seconds per
+article, chunk, or token and can be replaced with hardware measurements:
+
+```json
+{
+  "conversion_seconds_per_article": 0.01,
+  "embedding_seconds_per_chunk": 1.0,
+  "extraction_seconds_per_token": 0.001,
+  "community_seconds_per_chunk": 0.1,
+  "overhead_seconds_per_article": 0.0
+}
+```
+
+Without a profile, the planner records that it is using built-in estimates rather than
+claiming a hardware measurement. Category filtering reads direct `[[Category:...]]` links
+from article wikitext; it does not recursively expand subcategories. Changing the category
+selection, time budget, chunking, embedding batch size, gleaning count, or cost profile
+invalidates the affected conversion/index checkpoint. The `init-rag` command exposes these
+as `--category`, `--category-count`, `--rag-time-budget-hours`, `--chunk-size`,
+`--chunk-overlap`, `--chunk-encoding-model`, `--embedding-batch-size`, and `--max-gleanings`;
+`install.sh` uses the corresponding `--rag-*` options. The standalone package installer
+accepts the same GraphRAG settings and uses the saved category selection and corpus plan.
 
 ### GraphRAG progress and context windows
 
@@ -479,7 +506,7 @@ pyenv exec python -m wikitron evaluate --input data/final_validation.jsonl \
 
 ## Wikipedia GraphRAG
 
-`init-rag` downloads Wikimedia article shards, converts them to GraphRAG JSONL, and runs Microsoft GraphRAG. The pinned dependency is `vendor/graphrag` at v3.3.0; pipeline retrieval can instead use the local/Hugging Face input described above.
+`init-rag` downloads Wikimedia article shards, plans and converts them to GraphRAG JSONL, and runs Microsoft GraphRAG. The pinned dependency is `vendor/graphrag` at v3.3.0; pipeline retrieval can instead use the local/Hugging Face input described above. `rag_time_budget_hours` applies only to this RAG corpus/indexing stage, not to LoRA training or evaluation.
 
 The size presets select bounded sets of Wikimedia multistream shards. Exact article counts and compressed sizes vary as Wikimedia publishes new dumps:
 

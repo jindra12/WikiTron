@@ -170,6 +170,8 @@ def build_category_selection_prompt(
     weak_areas: Sequence[str],
     *,
     model_name: str = "tested model",
+    rag_config: Any = None,
+    time_budget_hours: float | None = None,
 ) -> str:
     """Ask the validator to map saved weaknesses to Wikipedia categories."""
 
@@ -177,12 +179,35 @@ def build_category_selection_prompt(
         raise ValueError("category count must be positive")
     weak_text = ", ".join(weak_areas) if weak_areas else "No saved ratings; use general difficulty."
     suggestions = ", ".join(CATEGORY_SUGGESTIONS)
+    if time_budget_hours is None and rag_config is not None:
+        time_budget_hours = getattr(rag_config, "rag_time_budget_hours", None)
+    budget_text = ""
+    if time_budget_hours is not None:
+        budget_text = (
+            f" The RAG indexing budget is {float(time_budget_hours):g} hours. "
+            "Order the categories by priority and choose a corpus that can fit that budget."
+        )
+    settings_text = ""
+    if rag_config is not None:
+        settings = {
+            name: getattr(rag_config, name)
+            for name in (
+                "articles", "chunk_size", "chunk_overlap", "chunk_encoding_model",
+                "embedding_batch_size", "max_gleanings", "method", "concurrent_requests",
+            )
+            if hasattr(rag_config, name)
+        }
+        settings_text = " Use these RAG settings when choosing topics: " + json.dumps(
+            settings, sort_keys=True
+        ) + "."
     return (
         f"You are the WikiTron validator. Select exactly {count} English Wikipedia categories "
         f"for {model_name}. The model's weakest saved areas, lowest rated first, are: {weak_text}. "
         "Choose categories that would most improve its weakest answers. Suggested categories are: "
-        f"{suggestions}. You may choose another valid English Wikipedia category when appropriate. "
-        "Return only a JSON object with a 'categories' list containing exactly the requested "
+        f"{suggestions}. You may choose another valid English Wikipedia category when appropriate."
+        + budget_text
+        + settings_text
+        + " Return only a JSON object with a 'categories' list containing exactly the requested "
         "number of unique, non-empty category names. Do not include the 'Category:' prefix.\n"
     )
 
@@ -207,6 +232,8 @@ def select_categories(
     *,
     model_name: str = "tested model",
     weak_areas: Sequence[str] | None = None,
+    rag_config: Any = None,
+    time_budget_hours: float | None = None,
 ) -> tuple[str, ...]:
     """Ask the validator to choose categories using saved model weaknesses."""
 
@@ -218,7 +245,13 @@ def select_categories(
     if not areas and weak_areas is not None:
         areas = list(weak_areas)
     response = client.complete(
-        validator_messages(build_category_selection_prompt(count, areas, model_name=model_name)),
+        validator_messages(build_category_selection_prompt(
+            count,
+            areas,
+            model_name=model_name,
+            rag_config=rag_config,
+            time_budget_hours=time_budget_hours,
+        )),
         max_tokens=None,
         temperature=0.0,
     )
@@ -282,6 +315,7 @@ def resolve_training_categories(
         database_path,
         model_name=model_name,
         weak_areas=weak_areas,
+        rag_config=config,
     )
     return categories, "auto"
 

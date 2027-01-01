@@ -143,6 +143,7 @@ def _rag_manifest(
         "config": {
             "size": config.size,
             "articles": conversion.get("articles", config.articles),
+            "rag_time_budget_hours": config.rag_time_budget_hours,
             "category": config.category,
             "category_count": config.category_count,
             "categories": conversion.get("categories", []),
@@ -152,6 +153,8 @@ def _rag_manifest(
             "method": config.method,
             "concurrent_requests": config.concurrent_requests,
             "chunk_size": config.chunk_size,
+            "chunk_overlap": config.chunk_overlap,
+            "chunk_encoding_model": config.chunk_encoding_model,
             "embedding_batch_size": config.embedding_batch_size,
             "max_gleanings": config.max_gleanings,
             "api_base": config.api_base,
@@ -164,6 +167,7 @@ def _rag_manifest(
             "urls": source.get("urls", []),
             "signature": conversion.get("signature", []),
         },
+        "corpus_plan": conversion.get("corpus_plan"),
         "included_file": included,
     }
     return manifest, workspace, rag_file

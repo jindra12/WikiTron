@@ -82,6 +82,8 @@ index_path = "rag/retriever.sqlite3"
 size = "small"
 root = "rag"
 articles = 0
+# RAG-only corpus planning budget in hours; 0 disables budgeted planning.
+rag_time_budget_hours = 24
 # "auto" asks the validator for the weakest categories; use "all" for every article
 # or a comma-separated list such as "Medicine,Physics" for an explicit corpus.
 category = "auto"
@@ -95,6 +97,9 @@ method = "standard"
 concurrent_requests = 2
 # GraphRAG text-unit size in tokens (256K = 262,144 tokens).
 chunk_size = 262144
+# Token overlap and tokenizer used by GraphRAG and the corpus planner.
+chunk_overlap = 100
+chunk_encoding_model = "o200k_base"
 # Number of text units sent to the embedding endpoint per request.
 embedding_batch_size = 4
 # Extra entity/relationship extraction passes; 0 disables gleanings.

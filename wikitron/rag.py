@@ -16,6 +16,12 @@ from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
 from .config import RagConfig
+from .corpus_planner import (
+    CorpusPlanError,
+    corpus_plan_signature,
+    load_cost_model,
+    plan_corpus,
+)
 from .env import read_env_file, write_env_value
 from .rag_categories import (
     category_matches,
@@ -145,6 +151,7 @@ def resolve_categories(
             config.category_count,
             database,
             model_name=category_model,
+            rag_config=config,
         )
     except ValueError as exc:
         raise RagError(f"could not select Wikipedia categories: {exc}") from exc
@@ -155,36 +162,73 @@ def convert_dump(
     output_path: Path,
     max_articles: int = 0,
     categories: Sequence[str] = (),
+    article_ids: Sequence[str] | None = None,
 ) -> int:
     """Convert Wikimedia page XML into GraphRAG's JSONL document format."""
 
     if not paths:
         raise RagError("no Wikipedia dump files were selected")
     selected = tuple(normalize_category(category) for category in categories)
+    selected_ids = None if article_ids is None else {str(item) for item in article_ids}
+    written_ids: set[str] = set()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     partial = output_path.with_name(output_path.name + ".part")
     count = 0
     try:
         with partial.open("w", encoding="utf-8") as output:
+            def write_row(article_id: str, title: str, text: str) -> None:
+                nonlocal count
+                if not title or not text or not category_matches(text, selected):
+                    return
+                if selected_ids is not None and (
+                    article_id not in selected_ids or article_id in written_ids
+                ):
+                    return
+                row = {"id": article_id, "title": title, "text": text}
+                output.write(json.dumps(row, ensure_ascii=True) + "\n")
+                if selected_ids is not None:
+                    written_ids.add(article_id)
+                count += 1
+
             for path in paths:
-                with bz2.open(path, "rt", encoding="utf-8") as stream:
-                    for _, element in ET.iterparse(stream, events=("end",)):
-                        if _local_name(element.tag) != "page":
-                            continue
-                        title = _child_text(element, "title")
-                        page_id = _child_text(element, "id")
-                        revision = next(
-                            (child for child in element if _local_name(child.tag) == "revision"),
-                            None,
-                        )
-                        text = _child_text(revision, "text")
-                        if title and text and category_matches(text, selected):
-                            row = {"id": page_id or title, "title": title, "text": text}
-                            output.write(json.dumps(row, ensure_ascii=True) + "\n")
-                            count += 1
-                        element.clear()
-                        if max_articles and count >= max_articles:
-                            break
+                if path.suffix == ".jsonl":
+                    with path.open(encoding="utf-8") as stream:
+                        for line_number, line in enumerate(stream, 1):
+                            if not line.strip():
+                                continue
+                            try:
+                                row = json.loads(line)
+                            except json.JSONDecodeError as exc:
+                                raise ValueError(f"invalid JSONL at {path}:{line_number}") from exc
+                            if not isinstance(row, dict):
+                                raise ValueError(
+                                    f"JSONL row at {path}:{line_number} is not an object"
+                                )
+                            title = str(row.get("title", ""))
+                            text = str(row.get("text", ""))
+                            write_row(str(row.get("id") or title), title, text)
+                            if max_articles and count >= max_articles:
+                                break
+                else:
+                    if path.suffix == ".bz2":
+                        stream = bz2.open(path, "rt", encoding="utf-8")
+                    else:
+                        stream = path.open(encoding="utf-8")
+                    with stream:
+                        for _, element in ET.iterparse(stream, events=("end",)):
+                            if _local_name(element.tag) != "page":
+                                continue
+                            title = _child_text(element, "title")
+                            page_id = _child_text(element, "id")
+                            revision = next(
+                                (child for child in element if _local_name(child.tag) == "revision"),
+                                None,
+                            )
+                            text = _child_text(revision, "text")
+                            write_row(page_id or title, title, text)
+                            element.clear()
+                            if max_articles and count >= max_articles:
+                                break
                 if max_articles and count >= max_articles:
                     break
     except (OSError, ET.ParseError, UnicodeError, ValueError) as exc:
@@ -251,20 +295,24 @@ def _set_concurrent_requests(
     lines.insert(insert_at, f"concurrent_requests: {concurrent_requests}")
 
 
-def _set_chunking_size(lines: list[str], chunk_size: int) -> None:
+def _set_chunking_setting(lines: list[str], key: str, value: object) -> None:
     try:
         start, end = _section_bounds(lines, "chunking")
     except (ValueError, RagError):
-        lines.extend(["chunking:", f"  size: {chunk_size}"])
+        lines.extend(["chunking:", f"  {key}: {value}"])
         return
     index = next(
-        (index for index in range(start, end) if lines[index].startswith("  size:")),
+        (index for index in range(start, end) if lines[index].startswith(f"  {key}:")),
         None,
     )
     if index is None:
-        lines.insert(start + 1, f"  size: {chunk_size}")
+        lines.insert(start + 1, f"  {key}: {value}")
     else:
-        lines[index] = f"  size: {chunk_size}"
+        lines[index] = f"  {key}: {value}"
+
+
+def _set_chunking_size(lines: list[str], chunk_size: int) -> None:
+    _set_chunking_setting(lines, "size", chunk_size)
 
 
 def _set_workflow_setting(lines: list[str], section: str, key: str, value: int) -> None:
@@ -323,6 +371,8 @@ def configure_settings(path: Path, config: RagConfig) -> None:
     _set_input_settings(lines)
     _set_concurrent_requests(lines, config.concurrent_requests)
     _set_chunking_size(lines, config.chunk_size)
+    _set_chunking_setting(lines, "overlap", config.chunk_overlap)
+    _set_chunking_setting(lines, "encoding_model", config.chunk_encoding_model)
     _set_workflow_setting(lines, "embed_text", "batch_size", config.embedding_batch_size)
     _set_workflow_setting(lines, "extract_graph", "max_gleanings", config.max_gleanings)
     _set_workflow_setting(lines, "extract_claims", "max_gleanings", config.max_gleanings)
@@ -360,6 +410,7 @@ def _index_marker_matches(
     config: RagConfig,
     articles: int,
     categories: Sequence[str] = (),
+    plan_signature: str = "",
 ) -> bool:
     if not marker.exists():
         return False
@@ -377,8 +428,11 @@ def _index_marker_matches(
         and saved.get("category") == config.category
         and saved.get("categories") == list(categories)
         and saved.get("chunk_size") == config.chunk_size
+        and saved.get("chunk_overlap") == config.chunk_overlap
+        and saved.get("chunk_encoding_model") == config.chunk_encoding_model
         and saved.get("embedding_batch_size") == config.embedding_batch_size
         and saved.get("max_gleanings") == config.max_gleanings
+        and saved.get("plan_signature", "") == plan_signature
     )
 
 
@@ -399,7 +453,7 @@ def initialize_rag(
     category_database: str | Path | None = None,
     category_model: str = "tested model",
 ) -> dict:
-    """Download, convert, and index a selected Wikipedia bundle."""
+    """Download, plan, convert, and index a selected Wikipedia bundle."""
 
     config.validate()
     categories = resolve_categories(
@@ -425,8 +479,20 @@ def initialize_rag(
     signature = _source_signature(paths, urls)
     input_path = workspace / "input" / "wikipedia.jsonl"
     conversion_marker = workspace / "conversion.json"
+    plan_path = workspace / "corpus_plan.json"
+    planning = validator_client is not None and config.rag_time_budget_hours > 0
+    plan_signature = ""
+    cost_model = None
+    cost_model_source = ""
+    if planning:
+        try:
+            cost_model, cost_model_source = load_cost_model(workspace)
+            plan_signature = corpus_plan_signature(config, categories, signature, cost_model)
+        except CorpusPlanError as exc:
+            raise RagError(str(exc)) from exc
     converted = False
     articles = 0
+    plan_payload = None
     if not force and input_path.exists() and conversion_marker.exists():
         try:
             saved = json.loads(conversion_marker.read_text(encoding="utf-8"))
@@ -439,29 +505,63 @@ def initialize_rag(
             and saved.get("category_count") == config.category_count
             and saved.get("categories") == list(categories)
             and saved.get("version") == CONVERSION_FORMAT_VERSION
+            and saved.get("chunk_overlap") == config.chunk_overlap
+            and saved.get("chunk_encoding_model") == config.chunk_encoding_model
+            and saved.get("plan_signature", "") == plan_signature
         ):
             articles = saved.get("articles", 0)
+            if planning:
+                if not plan_path.exists():
+                    converted = True
+                else:
+                    try:
+                        plan_payload = json.loads(plan_path.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError) as exc:
+                        raise RagError(f"invalid corpus plan: {plan_path}") from exc
+                    if not isinstance(plan_payload, dict) or plan_payload.get("signature") != plan_signature:
+                        converted = True
         else:
             converted = True
     else:
         converted = True
     if converted:
-        articles = convert_dump(paths, input_path, config.articles, categories)
-        conversion_marker.write_text(
-            json.dumps(
-                {
-                    "version": CONVERSION_FORMAT_VERSION,
-                    "signature": signature,
-                    "max_articles": config.articles,
-                    "category": config.category,
-                    "category_count": config.category_count,
-                    "categories": list(categories),
-                    "articles": articles,
-                },
-                indent=2,
+        marker_payload = {
+            "version": CONVERSION_FORMAT_VERSION,
+            "signature": signature,
+            "max_articles": config.articles,
+            "category": config.category,
+            "category_count": config.category_count,
+            "categories": list(categories),
+            "chunk_overlap": config.chunk_overlap,
+            "chunk_encoding_model": config.chunk_encoding_model,
+            "plan_signature": plan_signature,
+        }
+        if planning:
+            try:
+                plan = plan_corpus(
+                    paths,
+                    config=config,
+                    categories=categories,
+                    output_path=plan_path,
+                    cost_model=cost_model,
+                    cost_model_source=cost_model_source,
+                    source_signature=signature,
+                )
+            except CorpusPlanError as exc:
+                raise RagError(str(exc)) from exc
+            plan_payload = plan.as_dict()
+            articles = convert_dump(
+                paths,
+                input_path,
+                categories=categories,
+                article_ids=plan.article_ids,
             )
-            + "\n",
-            encoding="utf-8",
+            marker_payload["corpus_plan"] = plan_payload
+        else:
+            articles = convert_dump(paths, input_path, config.articles, categories)
+        marker_payload["articles"] = articles
+        conversion_marker.write_text(
+            json.dumps(marker_payload, indent=2) + "\n", encoding="utf-8"
         )
     if skip_index:
         return {
@@ -472,6 +572,7 @@ def initialize_rag(
             "indexed": False,
             "category": config.category,
             "categories": list(categories),
+            "corpus_plan": plan_payload,
         }
     settings_path = workspace / "settings.yaml"
     if not settings_path.exists():
@@ -479,7 +580,9 @@ def initialize_rag(
     configure_settings(settings_path, config)
     marker = workspace / "index.json"
     output_dir = workspace / "output"
-    if not force and _index_marker_matches(marker, signature, config, articles, categories) and output_dir.exists() and any(output_dir.iterdir()):
+    if not force and _index_marker_matches(
+        marker, signature, config, articles, categories, plan_signature
+    ) and output_dir.exists() and any(output_dir.iterdir()):
         indexed = False
     else:
         _run_graphrag(workspace, config, "index")
@@ -495,8 +598,11 @@ def initialize_rag(
                     "category": config.category,
                     "categories": list(categories),
                     "chunk_size": config.chunk_size,
+                    "chunk_overlap": config.chunk_overlap,
+                    "chunk_encoding_model": config.chunk_encoding_model,
                     "embedding_batch_size": config.embedding_batch_size,
                     "max_gleanings": config.max_gleanings,
+                    "plan_signature": plan_signature,
                 },
                 indent=2,
             )
@@ -512,4 +618,5 @@ def initialize_rag(
         "indexed": indexed,
         "category": config.category,
         "categories": list(categories),
+        "corpus_plan": plan_payload,
     }

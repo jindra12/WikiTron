@@ -18,6 +18,8 @@ from urllib.request import Request, urlopen
 
 GRAPHRAG_CONCURRENT_REQUESTS = 2
 GRAPHRAG_CHUNK_SIZE = 262144
+GRAPHRAG_CHUNK_OVERLAP = 100
+GRAPHRAG_CHUNK_ENCODING_MODEL = "o200k_base"
 GRAPHRAG_EMBEDDING_BATCH_SIZE = 4
 GRAPHRAG_MAX_GLEANINGS = 0
 _CATEGORY_LINK = re.compile(
@@ -89,12 +91,15 @@ def convert_dump(
     output_path: Path,
     max_articles: int = 0,
     categories: Sequence[str] = (),
+    article_ids: Sequence[str] | None = None,
 ) -> int:
     """Convert Wikimedia XML bz2 files to GraphRAG JSONL without WikiTron installed."""
 
     if not paths:
         raise RuntimeError("no Wikipedia dump files were selected")
     selected = tuple(_normalize_category(category) for category in categories)
+    selected_ids = None if article_ids is None else {str(item) for item in article_ids}
+    written_ids: set[str] = set()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     partial = output_path.with_name(output_path.name + ".part")
     count = 0
@@ -112,9 +117,20 @@ def convert_dump(
                             None,
                         )
                         text = _child_text(revision, "text")
-                        if title and text and _category_matches(text, selected):
-                            row = {"id": page_id or title, "title": title, "text": text}
+                        article_id = page_id or title
+                        if (
+                            title
+                            and text
+                            and (
+                                selected_ids is None
+                                or (article_id in selected_ids and article_id not in written_ids)
+                            )
+                            and _category_matches(text, selected)
+                        ):
+                            row = {"id": article_id, "title": title, "text": text}
                             output.write(json.dumps(row, ensure_ascii=True) + "\n")
+                            if selected_ids is not None:
+                                written_ids.add(article_id)
                             count += 1
                         element.clear()
                         if max_articles and count >= max_articles:
@@ -135,10 +151,13 @@ def _normalize_jsonl(
     source: Path,
     destination: Path,
     categories: Sequence[str] = (),
+    article_ids: Sequence[str] | None = None,
 ) -> int:
     """Copy JSONL with ASCII escapes so GraphRAG does not split Unicode separators."""
 
     selected = tuple(_normalize_category(category) for category in categories)
+    selected_ids = None if article_ids is None else {str(item) for item in article_ids}
+    written_ids: set[str] = set()
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(destination.name + ".part")
     count = 0
@@ -153,9 +172,16 @@ def _normalize_jsonl(
                     raise ValueError(f"invalid JSONL at {source}:{line_number}") from exc
                 if not isinstance(row, dict):
                     raise ValueError(f"JSONL row is not an object at {source}:{line_number}")
+                article_id = str(row.get("id") or row.get("title") or "")
                 if not _category_matches(str(row.get("text", "")), selected):
                     continue
+                if selected_ids is not None and (
+                    article_id not in selected_ids or article_id in written_ids
+                ):
+                    continue
                 output.write(json.dumps(row, ensure_ascii=True) + "\n")
+                if selected_ids is not None:
+                    written_ids.add(article_id)
                 count += 1
     except (OSError, UnicodeError, ValueError) as exc:
         partial.unlink(missing_ok=True)
@@ -236,20 +262,24 @@ def _set_concurrent_requests(
     lines.insert(insert_at, f"concurrent_requests: {concurrent_requests}")
 
 
-def _set_chunking_size(lines: list[str], chunk_size: int) -> None:
+def _set_chunking_setting(lines: list[str], key: str, value: object) -> None:
     try:
         start, end = _section_bounds(lines, "chunking")
     except RuntimeError:
-        lines.extend(["chunking:", f"  size: {chunk_size}"])
+        lines.extend(["chunking:", f"  {key}: {value}"])
         return
     index = next(
-        (index for index in range(start, end) if lines[index].startswith("  size:")),
+        (index for index in range(start, end) if lines[index].startswith(f"  {key}:")),
         None,
     )
     if index is None:
-        lines.insert(start + 1, f"  size: {chunk_size}")
+        lines.insert(start + 1, f"  {key}: {value}")
     else:
-        lines[index] = f"  size: {chunk_size}"
+        lines[index] = f"  {key}: {value}"
+
+
+def _set_chunking_size(lines: list[str], chunk_size: int) -> None:
+    _set_chunking_setting(lines, "size", chunk_size)
 
 
 def _set_workflow_setting(lines: list[str], section: str, key: str, value: int) -> None:
@@ -304,6 +334,10 @@ def configure_settings(path: Path, config: dict) -> None:
         lines, config.get("concurrent_requests", GRAPHRAG_CONCURRENT_REQUESTS)
     )
     _set_chunking_size(lines, config.get("chunk_size", GRAPHRAG_CHUNK_SIZE))
+    _set_chunking_setting(lines, "overlap", config.get("chunk_overlap", GRAPHRAG_CHUNK_OVERLAP))
+    _set_chunking_setting(
+        lines, "encoding_model", config.get("chunk_encoding_model", GRAPHRAG_CHUNK_ENCODING_MODEL)
+    )
     _set_workflow_setting(
         lines, "embed_text", "batch_size", config.get("embedding_batch_size", GRAPHRAG_EMBEDDING_BATCH_SIZE)
     )
@@ -375,6 +409,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--max-gleanings must be a non-negative integer")
         config["max_gleanings"] = args.max_gleanings
     categories = _parse_categories(config.get("categories", config.get("category", "all")))
+    corpus_plan = manifest.get("corpus_plan") or {}
+    article_ids = corpus_plan.get("article_ids") if isinstance(corpus_plan, dict) else None
     workspace = Path(args.workspace) if args.workspace else root / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     input_path = workspace / "input" / "wikipedia.jsonl"
@@ -384,9 +420,15 @@ def main(argv: list[str] | None = None) -> int:
         if not source.is_file():
             raise RuntimeError(f"included RAG file is missing: {source}")
         if source.name.endswith(".jsonl"):
-            articles = _normalize_jsonl(source, input_path, categories)
+            articles = _normalize_jsonl(source, input_path, categories, article_ids)
         elif source.name.endswith(".bz2"):
-            articles = convert_dump([source], input_path, manifest.get("articles", 0), categories)
+            articles = convert_dump(
+                [source],
+                input_path,
+                0 if article_ids is not None else manifest.get("articles", 0),
+                categories,
+                article_ids,
+            )
         else:
             raise RuntimeError("included RAG file must be .jsonl or .xml.bz2")
     else:
@@ -402,7 +444,13 @@ def main(argv: list[str] | None = None) -> int:
             if not destination.exists() or destination.stat().st_size == 0:
                 _download(url, destination)
             paths.append(destination)
-        articles = convert_dump(paths, input_path, manifest.get("articles", 0), categories)
+        articles = convert_dump(
+            paths,
+            input_path,
+            0 if article_ids is not None else manifest.get("articles", 0),
+            categories,
+            article_ids,
+        )
 
     settings_path = workspace / "settings.yaml"
     packaged_settings = root / "settings.yaml"

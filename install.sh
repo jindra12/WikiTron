@@ -7,8 +7,11 @@ export PATH="$PYENV_ROOT/bin:$PATH"
 
 RAG_SIZE="small"
 RAG_ARTICLES=""
+RAG_TIME_BUDGET_HOURS=""
 RAG_CONCURRENT_REQUESTS=""
 RAG_CHUNK_SIZE=""
+RAG_CHUNK_OVERLAP=""
+RAG_CHUNK_ENCODING_MODEL=""
 RAG_CATEGORY=""
 RAG_CATEGORY_COUNT=""
 RAG_EMBEDDING_BATCH_SIZE=""
@@ -33,8 +36,11 @@ Usage: ./install.sh [options]
 Options:
   --rag-size small|medium|large  Wikipedia bundle preset (default: small)
   --rag-articles N               Maximum articles; 0 means all selected articles
+  --rag-time-budget-hours N      RAG-only corpus planning budget (default: 24; 0 disables)
   --rag-concurrent-requests N    GraphRAG concurrent requests (default: 2)
   --rag-chunk-size N             GraphRAG chunk tokens; K suffix accepted (default: 256K)
+  --rag-chunk-overlap N          GraphRAG chunk overlap tokens (default: 100)
+  --rag-chunk-encoding-model ID  GraphRAG chunk tokenizer (default: o200k_base)
   --rag-category VALUE           Category, comma-separated categories, all, or auto (default: auto)
   --rag-category-count N         Validator-selected category count (default: 3)
   --rag-embedding-batch-size N   GraphRAG embedding batch size (default: 4)
@@ -68,6 +74,11 @@ while [[ $# -gt 0 ]]; do
       RAG_ARTICLES="$2"
       shift 2
       ;;
+    --rag-time-budget-hours)
+      [[ $# -ge 2 ]] || { echo "--rag-time-budget-hours requires a value" >&2; exit 2; }
+      RAG_TIME_BUDGET_HOURS="$2"
+      shift 2
+      ;;
     --rag-concurrent-requests)
       [[ $# -ge 2 ]] || { echo "--rag-concurrent-requests requires a value" >&2; exit 2; }
       RAG_CONCURRENT_REQUESTS="$2"
@@ -76,6 +87,16 @@ while [[ $# -gt 0 ]]; do
     --rag-chunk-size)
       [[ $# -ge 2 ]] || { echo "--rag-chunk-size requires a value" >&2; exit 2; }
       RAG_CHUNK_SIZE="$2"
+      shift 2
+      ;;
+    --rag-chunk-overlap)
+      [[ $# -ge 2 ]] || { echo "--rag-chunk-overlap requires a value" >&2; exit 2; }
+      RAG_CHUNK_OVERLAP="$2"
+      shift 2
+      ;;
+    --rag-chunk-encoding-model)
+      [[ $# -ge 2 ]] || { echo "--rag-chunk-encoding-model requires a value" >&2; exit 2; }
+      RAG_CHUNK_ENCODING_MODEL="$2"
       shift 2
       ;;
     --rag-category)
@@ -143,12 +164,20 @@ if [[ -n "$RAG_ARTICLES" && ! "$RAG_ARTICLES" =~ ^[0-9]+$ ]]; then
   echo "--rag-articles must be a non-negative integer" >&2
   exit 2
 fi
+if [[ -n "$RAG_TIME_BUDGET_HOURS" && ! "$RAG_TIME_BUDGET_HOURS" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  echo "--rag-time-budget-hours must be a non-negative number" >&2
+  exit 2
+fi
 if [[ -n "$RAG_CONCURRENT_REQUESTS" && ! "$RAG_CONCURRENT_REQUESTS" =~ ^[1-9][0-9]*$ ]]; then
   echo "--rag-concurrent-requests must be a positive integer" >&2
   exit 2
 fi
 if [[ -n "$RAG_CHUNK_SIZE" && ! "$RAG_CHUNK_SIZE" =~ ^[1-9][0-9]*[kK]?$ ]]; then
   echo "--rag-chunk-size must be a positive integer or K-suffixed value" >&2
+  exit 2
+fi
+if [[ -n "$RAG_CHUNK_OVERLAP" && ! "$RAG_CHUNK_OVERLAP" =~ ^[0-9]+$ ]]; then
+  echo "--rag-chunk-overlap must be a non-negative integer" >&2
   exit 2
 fi
 if [[ -n "$RAG_CATEGORY_COUNT" && ! "$RAG_CATEGORY_COUNT" =~ ^[1-9][0-9]*$ ]]; then
@@ -219,8 +248,11 @@ fi
 if [[ "$SKIP_RAG" -eq 0 ]]; then
   args=(init-rag --size "$RAG_SIZE")
   [[ -z "$RAG_ARTICLES" ]] || args+=(--articles "$RAG_ARTICLES")
+  [[ -z "$RAG_TIME_BUDGET_HOURS" ]] || args+=(--rag-time-budget-hours "$RAG_TIME_BUDGET_HOURS")
   [[ -z "$RAG_CONCURRENT_REQUESTS" ]] || args+=(--concurrent-requests "$RAG_CONCURRENT_REQUESTS")
   [[ -z "$RAG_CHUNK_SIZE" ]] || args+=(--chunk-size "$RAG_CHUNK_SIZE")
+  [[ -z "$RAG_CHUNK_OVERLAP" ]] || args+=(--chunk-overlap "$RAG_CHUNK_OVERLAP")
+  [[ -z "$RAG_CHUNK_ENCODING_MODEL" ]] || args+=(--chunk-encoding-model "$RAG_CHUNK_ENCODING_MODEL")
   [[ -z "$RAG_CATEGORY" ]] || args+=(--category "$RAG_CATEGORY")
   [[ -z "$RAG_CATEGORY_COUNT" ]] || args+=(--category-count "$RAG_CATEGORY_COUNT")
   [[ -z "$RAG_EMBEDDING_BATCH_SIZE" ]] || args+=(--embedding-batch-size "$RAG_EMBEDDING_BATCH_SIZE")
