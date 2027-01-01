@@ -22,6 +22,7 @@ from .pipeline import evaluate_dataset, generate_datasets
 from .progress import ProgressReporter, format_progress, load_progress
 from .publish import publish_package
 from .rag import RagError, initialize_rag
+from .rag_categories import load_run_categories, parse_categories
 from .resources import CommandError
 from .rag_input import RAG_OPTION_FIELDS, make_retriever, retriever_config_from_options
 from .schedules import (
@@ -212,6 +213,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     prepublish_parser.add_argument("--dataset", help="local path or URL for AA-Omniscience CSV")
     prepublish_parser.add_argument("--limit", type=int, help="maximum AA-Omniscience questions")
+    prepublish_parser.add_argument(
+        "--run-id", type=int, help="main-training run whose categories guide benchmark selection"
+    )
+    prepublish_parser.add_argument(
+        "--database", help="main-training SQLite results path; default: configured training database"
+    )
+    prepublish_parser.add_argument(
+        "--category", help="comma-separated benchmark categories; default: categories from the training run"
+    )
     prepublish_parser.add_argument("--comparison-count", type=int, default=10)
     prepublish_parser.add_argument("--timeout", type=float, default=3600.0)
     publish_parser = commands.add_parser(
@@ -224,6 +234,10 @@ def build_parser() -> argparse.ArgumentParser:
     publish_parser.add_argument("--output-dir", default="artifacts/publish")
     publish_parser.add_argument("--rag-workspace", help="existing exact RAG workspace")
     publish_parser.add_argument("--rag-file", help="include a .jsonl or .xml.bz2 RAG file directly")
+    publish_parser.add_argument(
+        "--rag-repo-id",
+        help="optional Hugging Face dataset repo ID for publishing the exact Wikipedia RAG bundle",
+    )
     publish_parser.add_argument("--base-model", help="optional Hugging Face base model repo ID")
     publish_parser.add_argument("--model-name", help="trained model name; default: run candidate model")
     _add_model_options(publish_parser)
@@ -505,6 +519,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 or settings.capabilities.candidate
                 or settings.trainee
             )
+            if args.category is not None:
+                categories = parse_categories(args.category)
+            else:
+                categories = load_run_categories(
+                    args.database or settings.main_training.database, args.run_id
+                )
             result = run_prepublish(
                 client=ChatClient(candidate_config),
                 validator_client=make_validator_client(settings),
@@ -517,6 +537,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 limit=args.limit,
                 comparison_count=args.comparison_count,
                 timeout_seconds=args.timeout,
+                categories=categories,
             )
             print(f"benchmark results: {result['results_path']}")
             for graph in result["graphs"]:
@@ -533,6 +554,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 rag_config=settings.rag,
                 rag_workspace=args.rag_workspace or str(Path(settings.rag.root) / settings.rag.size),
                 rag_file=args.rag_file,
+                rag_repo_id=args.rag_repo_id,
                 run_id=args.run_id,
                 base_model=args.base_model,
                 model_name=args.model_name,
@@ -545,6 +567,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"package staged at {result['package_dir']}")
             if result["uploaded"]:
                 print(f"published {result['url']}")
+                if result.get("rag_uploaded"):
+                    print(f"published Wikipedia RAG dataset {result['rag_url']}")
             else:
                 print("dry run: Hugging Face upload skipped")
             return 0
@@ -576,6 +600,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 capability_config=settings.capabilities,
                 training_config=None if args.skip_training else _training_config(settings, args),
                 stage_callback=progress.stage_callback,
+                rag_config=settings.rag,
+                rag_workspace=str(Path(settings.rag.root) / settings.rag.size),
             )
             print(
                 f"main training run {result['run_id']}: "

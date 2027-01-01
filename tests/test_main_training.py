@@ -8,8 +8,10 @@ from unittest.mock import patch
 
 from wikitron.clients import RagChatClient
 from wikitron.config import CapabilityConfig, MainTrainingConfig, TrainingConfig, load_config
+from wikitron.rag_categories import load_run_categories
 from wikitron.main_training import (
     MainTrainingStore,
+    build_question_generation_prompt,
     grade_answer,
     parse_grade_verdict,
     parse_question_batch,
@@ -86,6 +88,24 @@ class MainTrainingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_grade_verdict('{"rating": 101, "correct": true}')
 
+    def test_question_categories_are_validated_and_canonicalized(self):
+        prompt = build_question_generation_prompt(
+            1, 0, categories=("Medicine", "Physics")
+        )
+        self.assertIn("Use only these Wikipedia categories", prompt)
+        examples = parse_question_batch(
+            json.dumps({"examples": [{"prompt": "p", "answer": "a", "category": "Category:medicine"}]}),
+            1,
+            categories=("Medicine", "Physics"),
+        )
+        self.assertEqual(examples[0]["category"], "Medicine")
+        with self.assertRaisesRegex(ValueError, "not one of"):
+            parse_question_batch(
+                json.dumps({"examples": [{"prompt": "p", "answer": "a", "category": "History"}]}),
+                1,
+                categories=("Medicine", "Physics"),
+            )
+
     def test_rag_client_retrieves_and_adds_policy(self):
         tested = FakeClient()
         retriever = FakeRetriever()
@@ -114,6 +134,19 @@ class MainTrainingTests(unittest.TestCase):
         self.assertIn("reputable source", messages[0]["content"])
         self.assertIn("internet", messages[0]["content"])
         self.assertEqual(messages[1]["role"], "user")
+
+    def test_run_categories_are_persisted_and_loaded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "results.sqlite3"
+            with MainTrainingStore(database) as store:
+                run_id = store.start_run(
+                    question_count=1, baseline_model="base", candidate_model="candidate",
+                    validator_model="validator", categories=("Medicine", "Physics"),
+                )
+                self.assertEqual(
+                    json.loads(store.get_run(run_id)["categories"]), ["Medicine", "Physics"]
+                )
+            self.assertEqual(load_run_categories(database, run_id), ("Medicine", "Physics"))
 
     def test_workflow_persists_results_and_passes_both_gates(self):
         with tempfile.TemporaryDirectory() as directory:

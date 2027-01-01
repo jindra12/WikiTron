@@ -148,7 +148,9 @@ Use `category = "all"` for the complete selected dump, or a comma-separated valu
 `category = "Medicine,Physics"` for an explicit corpus. Automatic mode asks the configured
 validator to choose categories using the lowest-rated subjects from the latest completed
 training or capability run. The selected categories are saved in `conversion.json` and the
-package manifest so rebuilding a package uses the same corpus.
+package manifest so rebuilding a package uses the same corpus. Main-training runs reuse a
+matching saved automatic selection, or resolve a new one from the model's saved weaknesses;
+the resulting list is stored on the run and reused when a paused run resumes.
 
 Category filtering reads direct `[[Category:...]]` links from article wikitext; it does not
 recursively expand subcategories. Changing the category selection, chunk size, embedding
@@ -364,6 +366,12 @@ The rating gate is `candidate mean >= baseline mean - 2 × baseline population s
 
 The `main-train` command runs the full baseline and AGENTS/Wikipedia-RAG experiment. It generates **3,000 questions by default** (configurable with `--questions` or `question_count`), using bounded validator batches without a client-side token limit. Each batch is retried until it contains exactly the requested number of valid questions, up to five attempts per batch. The validator receives a system prompt requiring online verification from a reputable source (preferably Wikipedia-like), forbidding unverified test questions, and requiring it to stop when internet access is unavailable. WikiTron calls the validator with ordinary OpenAI-compatible chat requests; the initial validator connection test still asks only for exactly `Hello`.
 
+When `[rag] category` is `auto` or an explicit category list is configured, the validator
+selects or reuses the corpus categories before question generation. Every generated question
+must use one of those exact category names, and the list is saved with the SQLite run so
+resumed runs and later publishing use the same topics. With `category = "all"`, question
+generation remains unconstrained.
+
 The root `AGENTS.md` policy requires the original trainee to doubt everything it knows and to look up every fact in the Wikipedia vector RAG, including extremely basic facts. The workflow first answers and grades the baseline, then answers and grades the AGENTS/RAG run. Only after the improvement gate passes does it train LoRA on revision examples containing the baseline answer and the AGENTS/RAG answer. The validator performs its own research through its configured tools; WikiTron does not hardcode a validator search provider.
 
 Set up the persistent configuration and result tables with:
@@ -396,6 +404,11 @@ By default, training uses `[training]` and the regression candidate uses `[train
 `prepublish` runs the selected benchmarks and writes `benchmark-results.json` plus SVG comparison graphs using only Python's standard library. The trained model is identified by `--model-name`; the checkpoint used for training is identified by `--input-model`. Neither value is hardcoded.
 
 The [AA-Omniscience public v1.1 subset](https://huggingface.co/datasets/ArtificialAnalysis/AA-Omniscience-Public-v1.1) contains 300 questions (methodology: [AA-Omniscience paper](https://arxiv.org/abs/2511.13029)). WikiTron downloads that CSV by default, asks the configured candidate model to answer each question without tools, using a temperature of 0 and no client-side token limit, and uses the configured validator to classify correct, incorrect, partial, and abstained answers. The candidate prompt instructs it to abstain when uncertain. The net score is `100 × (correct − incorrect) / total`; partial and abstained answers remain in the denominator but do not add points. WikiTron also reads the public [Artificial Analysis leaderboard](https://artificialanalysis.ai/evaluations/omniscience) for comparison models. The full AA evaluation can be private; the graph is explicitly a public-subset comparison, not a claim that WikiTron ran the complete official evaluation. Leaderboard scores come from the full evaluation, so the comparison is indicative rather than an official ranking.
+
+When a main-training run has saved categories, `prepublish` asks the validator to select
+AA-Omniscience domain/subtopic pairs closest to those categories and filters the questions
+before evaluation. Use `--run-id` to choose the training run explicitly, or `--category` to
+override the list. The selected topics and categories are recorded in the benchmark results.
 
 ```bash
 pyenv exec python -m wikitron prepublish \
@@ -434,6 +447,7 @@ pyenv exec python -m wikitron publish \
   --run-id 1 \
   --adapter artifacts/adapter.lora.gguf \
   --rag-workspace rag/small \
+  --rag-repo-id jindra12/WikiTron-Wikipedia-RAG \
   --base-model your-namespace/base-model \
   --model-name jindra12/WikiTron-Nemotron \
   --input-model models/model.gguf \
@@ -441,6 +455,14 @@ pyenv exec python -m wikitron publish \
 ```
 
 Use `--rag-file rag/small/input/wikipedia.jsonl` instead of `--rag-workspace` to include the RAG source directly. Add `--dry-run` to stage the package without uploading, or `--private` to create a private Hub repository. The package contains the LoRA adapter, exact RAG installer/manifest, training and testing prompts and JSONL data, baseline-versus-candidate metrics, capability regression results, pre-publish benchmark results and graphs, `AGENTS.md`, a model card, license, and Hugging Face LFS attributes. The chosen model name and input checkpoint are recorded in the model card and `package-manifest.json`. The package uses the AGENTS policy snapshot stored with the run. The base GGUF checkpoint and credentials are not included.
+The model package includes `categories.json`, evaluation metadata, and a model-card section
+recording the exact training and RAG categories.
+
+`--rag-repo-id` additionally uploads a separate Hugging Face **dataset** containing the exact
+RAG input when available, source/conversion metadata, sanitized settings, the pinned installer,
+and a README documenting the categories. Its `manifest.json` points the installer at the
+included input so the published corpus can be rebuilt without downloading the dump again.
+Use `--dry-run` to stage both packages without uploading either one.
 
 The package also records speed measurements for the baseline test, AGENTS/RAG test, and LoRA test. Each measured phase includes prompt count, mean and median seconds per prompt, and tokens/second when the API reports completion-token usage. AGENTS/RAG and LoRA timings include Wikipedia retrieval; retrieval-only means are stored separately. These values appear in the model card, `evaluation.json`, and `package-manifest.json`. Runs created before timing capture are marked `not_measured` rather than assigned invented values.
 

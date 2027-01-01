@@ -9,6 +9,7 @@ from wikitron.benchmarks import (
     run_aa_omniscience,
     run_external_benchmark,
     run_prepublish,
+    select_aa_benchmark_questions,
     write_benchmark_outputs,
 )
 
@@ -84,6 +85,20 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(first_results, Path(second["results_path"]).read_bytes())
             self.assertEqual(first_graph, Path(second["graphs"][0]).read_bytes())
             self.assertIn("jindra12/Repeatable-Model", first_graph.decode("utf-8"))
+
+    def test_category_selection_filters_aa_topics(self):
+        questions = [
+            {"question_id": "1", "question": "q1", "answer": "a1", "domain": "Biology", "subtopic": "Cells"},
+            {"question_id": "2", "question": "q2", "answer": "a2", "domain": "Physics", "subtopic": "Mechanics"},
+        ]
+        validator = FakeClient([json.dumps({"topics": [{"domain": "Biology", "subtopic": "Cells"}]})])
+        selected, metadata = select_aa_benchmark_questions(
+            questions, ("Medicine",), validator, source="local.csv"
+        )
+        self.assertEqual([item["question_id"] for item in selected], ["1"])
+        self.assertEqual(metadata["categories"], ["Medicine"])
+        self.assertEqual(metadata["topics"][0]["domain"], "Biology")
+        self.assertIn("Medicine", validator.calls[0][0][-1]["content"])
 
     def test_external_aa_command_receives_model_parameters(self):
         with tempfile.TemporaryDirectory() as directory:

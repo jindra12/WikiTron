@@ -401,6 +401,8 @@ def _run_main_pipeline(
         resume_run_id=state.get("run_id"),
         deadline=deadline.timestamp(),
         stage_callback=callback,
+        rag_config=settings.rag,
+        rag_workspace=str(Path(settings.rag.root) / settings.rag.size),
     )
     state["run_id"] = result["run_id"]
     if result.get("paused"):

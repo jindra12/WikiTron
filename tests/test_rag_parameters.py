@@ -9,8 +9,10 @@ from wikitron.cli import build_parser
 from wikitron.config import RagConfig
 from wikitron.rag import configure_settings, convert_dump, initialize_rag
 from wikitron.rag_categories import (
+    load_run_categories,
     load_weak_areas,
     parse_category_selection,
+    resolve_training_categories,
     select_categories,
 )
 from wikitron.rag_installer import configure_settings as configure_standalone_settings
@@ -79,6 +81,22 @@ class RagParameterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_category_selection(json.dumps({"categories": ["Medicine", "medicine"]}), 2)
 
+    def test_auto_selection_prefers_saved_weaknesses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "results.sqlite3"
+            with sqlite3.connect(database) as connection:
+                connection.executescript("""
+                    CREATE TABLE main_training_runs (id INTEGER PRIMARY KEY, status TEXT);
+                    CREATE TABLE main_training_results (run_id INTEGER, category TEXT, baseline_rating REAL);
+                    INSERT INTO main_training_runs VALUES (1, 'completed');
+                    INSERT INTO main_training_results VALUES (1, 'history', 10);
+                """)
+            client = Validator(json.dumps({"categories": ["History"]}))
+            select_categories(client, 1, database, weak_areas=["fallback-area"])
+            prompt = client.calls[0][0][-1]["content"]
+            self.assertIn("history", prompt)
+            self.assertNotIn("fallback-area", prompt)
+
     def test_weak_areas_come_from_latest_completed_run(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "results.sqlite3"
@@ -117,6 +135,38 @@ class RagParameterTests(unittest.TestCase):
             self.assertEqual([row["title"] for row in rows], ["Alpha", "Gamma"])
             marker = json.loads((workspace / "conversion.json").read_text())
             self.assertEqual(marker["categories"], ["Medicine", "History"])
+
+    def test_auto_training_reuses_saved_rag_categories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "rag" / "small"
+            workspace.mkdir(parents=True)
+            (workspace / "conversion.json").write_text(json.dumps({
+                "category": "auto", "category_count": 2,
+                "categories": ["Medicine", "Physics"],
+            }), encoding="utf-8")
+            client = Validator("not used")
+            categories, source = resolve_training_categories(
+                RagConfig(root=str(root / "rag"), size="small", category="auto", category_count=2),
+                validator_client=client,
+                database_path=root / "results.sqlite3",
+                model_name="tested-model",
+            )
+            self.assertEqual(categories, ("Medicine", "Physics"))
+            self.assertEqual(source, "saved")
+            self.assertEqual(client.calls, [])
+
+    def test_unconstrained_run_does_not_fall_back_to_question_categories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "results.sqlite3"
+            with sqlite3.connect(database) as connection:
+                connection.executescript("""
+                    CREATE TABLE main_training_runs (id INTEGER PRIMARY KEY, status TEXT, categories TEXT);
+                    CREATE TABLE main_training_results (run_id INTEGER, category TEXT);
+                    INSERT INTO main_training_runs VALUES (1, 'completed', '[]');
+                    INSERT INTO main_training_results VALUES (1, 'Medicine');
+                """)
+            self.assertEqual(load_run_categories(database, 1), ())
 
     def test_both_settings_writers_apply_extraction_and_embedding_parameters(self):
         settings = """completion_models:

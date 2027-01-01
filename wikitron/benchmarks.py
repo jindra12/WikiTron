@@ -90,6 +90,115 @@ def load_aa_omniscience_questions(
     return questions
 
 
+def _topic_key(domain: str, subtopic: str) -> tuple[str, str]:
+    return domain.strip().casefold(), subtopic.strip().casefold()
+
+
+def _benchmark_catalog(questions: Sequence[Mapping[str, str]]) -> list[dict[str, str]]:
+    catalog: dict[tuple[str, str], dict[str, str]] = {}
+    for item in questions:
+        domain = str(item.get("domain", "")).strip()
+        subtopic = str(item.get("subtopic", "")).strip()
+        if domain and subtopic:
+            catalog.setdefault(_topic_key(domain, subtopic), {
+                "domain": domain, "subtopic": subtopic,
+            })
+    return [catalog[key] for key in sorted(catalog)]
+
+
+def build_benchmark_selection_prompt(
+    categories: Sequence[str], catalog: Sequence[Mapping[str, str]]
+) -> str:
+    """Ask the validator to find the closest public benchmark topics."""
+
+    if not categories:
+        raise ValueError("benchmark categories cannot be empty")
+    return (
+        "You are the WikiTron benchmark selector. Research the supplied public "
+        "AA-Omniscience catalog and select the benchmark topics closest to the "
+        "Wikipedia categories around which the LoRA was trained. Prioritize one "
+        "topic for each category, then add closely related topics. Select between "
+        "1 and 8 topics. Return only a JSON object with a 'topics' list. Each item "
+        "must contain exact 'domain' and 'subtopic' strings copied from the catalog; "
+        "do not invent topics or include questions.\n"
+        + json.dumps({"categories": list(categories), "catalog": list(catalog)}, ensure_ascii=False)
+    )
+
+
+def parse_benchmark_selection(
+    text: str, catalog: Sequence[Mapping[str, str]], max_topics: int = 8
+) -> list[dict[str, str]]:
+    """Validate validator-selected topics against the actual benchmark catalog."""
+
+    if max_topics <= 0:
+        raise ValueError("benchmark topic limit must be positive")
+    value = extract_json_object(text)
+    raw_topics = value.get("topics")
+    if not isinstance(raw_topics, list) or not raw_topics:
+        raise BenchmarkError("benchmark selector must return a non-empty 'topics' list")
+    if len(raw_topics) > max_topics:
+        raise BenchmarkError(f"benchmark selector returned more than {max_topics} topics")
+    available = {
+        _topic_key(str(item["domain"]), str(item["subtopic"])): {
+            "domain": str(item["domain"]), "subtopic": str(item["subtopic"]),
+        }
+        for item in catalog
+    }
+    selected: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw_topics:
+        if not isinstance(item, Mapping):
+            raise BenchmarkError("each selected benchmark topic must be an object")
+        domain = item.get("domain")
+        subtopic = item.get("subtopic")
+        if not isinstance(domain, str) or not isinstance(subtopic, str):
+            raise BenchmarkError("selected benchmark topics need string domain and subtopic fields")
+        key = _topic_key(domain, subtopic)
+        if key not in available:
+            raise BenchmarkError(f"selected benchmark topic is not in the catalog: {domain} / {subtopic}")
+        if key not in seen:
+            selected.append(available[key])
+            seen.add(key)
+    return selected
+
+
+def select_aa_benchmark_questions(
+    questions: Sequence[Mapping[str, str]],
+    categories: Sequence[str],
+    validator_client: ChatClient,
+    *,
+    source: str = AA_OMNISCIENCE_DATASET_URL,
+    max_topics: int = 8,
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """Select AA questions whose domains/subtopics match the training categories."""
+
+    if not categories:
+        raise ValueError("benchmark categories cannot be empty")
+    catalog = _benchmark_catalog(questions)
+    if not catalog:
+        raise BenchmarkError("AA-Omniscience dataset has no domain/subtopic catalog")
+    response = validator_client.complete(
+        validator_messages(build_benchmark_selection_prompt(categories, catalog)),
+        max_tokens=None,
+        temperature=0.0,
+    )
+    selected = parse_benchmark_selection(response, catalog, max_topics=max_topics)
+    selected_keys = {_topic_key(item["domain"], item["subtopic"]) for item in selected}
+    filtered = [
+        dict(item) for item in questions
+        if _topic_key(str(item.get("domain", "")), str(item.get("subtopic", ""))) in selected_keys
+    ]
+    if not filtered:
+        raise BenchmarkError("selected benchmark topics contain no AA-Omniscience questions")
+    selection = {
+        "selection": "validator-category-match",
+        "categories": list(categories),
+        "topics": selected,
+        "source": source,
+    }
+    return filtered, selection
+
+
 def parse_aa_verdict(text: str) -> dict[str, Any]:
     """Parse the validator's AA outcome and supporting evidence."""
 
@@ -356,31 +465,57 @@ def run_prepublish(
     comparison_count: int = 10,
     timeout_seconds: float = 3600,
     leaderboard: Sequence[Mapping[str, Any]] | None = None,
+    categories: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Run selected benchmarks and write their pre-publish artifacts."""
 
     if not benchmarks:
         raise ValueError("select at least one benchmark")
+    if limit is not None and limit <= 0:
+        raise ValueError("benchmark question limit must be positive")
+    categories = tuple(categories)
     output = _resolve(output_dir)
     output.mkdir(parents=True, exist_ok=True)
     results = []
     for benchmark in benchmarks:
         if benchmark == "aa-omniscience":
-            questions = load_aa_omniscience_questions(dataset, limit)
-            results.append(run_aa_omniscience(
+            questions = load_aa_omniscience_questions(dataset, None if categories else limit)
+            selection = None
+            if categories:
+                questions, selection = select_aa_benchmark_questions(
+                    questions, categories, validator_client, source=str(dataset)
+                )
+                if limit is not None:
+                    questions = questions[:limit]
+            result = run_aa_omniscience(
                 client, validator_client, questions, model_name=model_name,
                 input_model=input_model, leaderboard=leaderboard,
                 comparison_count=comparison_count,
-            ))
+            )
+            if selection is not None:
+                result["benchmark_selection"] = selection
+            results.append(result)
         elif benchmark == "aa":
             if not aa_commands:
                 raise BenchmarkError("the aa benchmark requires at least one --aa-command")
             for command in aa_commands:
-                results.append(run_external_benchmark(
+                result = run_external_benchmark(
                     command, model_name=model_name, input_model=input_model,
                     output_dir=output, benchmark_name="aa", timeout_seconds=timeout_seconds,
-                ))
+                )
+                if categories:
+                    result["benchmark_selection"] = {
+                        "selection": "explicit-harness",
+                        "categories": list(categories),
+                    }
+                results.append(result)
         else:
             raise ValueError(f"unknown benchmark: {benchmark}")
     artifacts = write_benchmark_outputs(results, output)
-    return {"model_name": model_name, "input_model": input_model, "results": results, **artifacts}
+    return {
+        "model_name": model_name,
+        "input_model": input_model,
+        "categories": list(categories),
+        "results": results,
+        **artifacts,
+    }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from pathlib import Path
@@ -213,10 +214,121 @@ def select_categories(
         raise ValueError("category count must be positive")
     if client is None:
         raise ValueError("automatic category selection requires a validator client")
-    areas = list(weak_areas) if weak_areas is not None else load_weak_areas(database_path)
+    areas = load_weak_areas(database_path)
+    if not areas and weak_areas is not None:
+        areas = list(weak_areas)
     response = client.complete(
         validator_messages(build_category_selection_prompt(count, areas, model_name=model_name)),
         max_tokens=None,
         temperature=0.0,
     )
     return parse_category_selection(response, count)
+
+
+def _repo_path(value: str | Path) -> Path:
+    path = Path(value)
+    if path.is_absolute():
+        return path
+    return Path(__file__).resolve().parent.parent / path
+
+
+def _training_workspace(config: Any, workspace: str | Path | None) -> Path:
+    if workspace is not None:
+        return _repo_path(workspace)
+    root = _repo_path(config.root)
+    return root / config.size
+
+
+def resolve_training_categories(
+    config: Any,
+    *,
+    validator_client: Any,
+    database_path: str | Path,
+    model_name: str,
+    workspace: str | Path | None = None,
+    weak_areas: Sequence[str] | None = None,
+) -> tuple[tuple[str, ...], str]:
+    """Resolve the corpus categories that must also guide training questions.
+
+    A saved auto selection is reused so training and the RAG index always describe
+    the same corpus. If no selection exists yet, the validator chooses categories
+    from the model's saved weaknesses (or the supplied fallback weak areas).
+    """
+
+    category = config.category.strip().casefold()
+    if category in {"all", "none"}:
+        return (), "all"
+    if category != "auto":
+        return parse_categories(config.category), "explicit"
+
+    workspace_path = _training_workspace(config, workspace)
+    marker = workspace_path / "conversion.json"
+    if marker.is_file():
+        try:
+            saved = json.loads(marker.read_text(encoding="utf-8"))
+            saved_categories = parse_categories(saved.get("categories", []))
+            if (
+                str(saved.get("category", "")).strip().casefold() == category
+                and saved.get("category_count") == config.category_count
+                and len(saved_categories) == config.category_count
+            ):
+                return saved_categories, "saved"
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
+            pass
+
+    categories = select_categories(
+        validator_client,
+        config.category_count,
+        database_path,
+        model_name=model_name,
+        weak_areas=weak_areas,
+    )
+    return categories, "auto"
+
+
+def parse_run_categories(value: Any) -> tuple[str, ...]:
+    """Decode the JSON category list stored on a training run."""
+
+    if not value:
+        return ()
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return ()
+    if not isinstance(value, list):
+        return ()
+    try:
+        return parse_categories(value)
+    except (ValueError, TypeError):
+        return ()
+
+
+def load_run_categories(
+    database_path: str | Path, run_id: int | None = None
+) -> tuple[str, ...]:
+    """Load the category list saved on a current main-training run."""
+
+    database = _resolve_database(database_path)
+    if not database.exists():
+        return ()
+    connection = sqlite3.connect(database)
+    try:
+        if run_id is None:
+            row = connection.execute(
+                """
+                SELECT categories FROM main_training_runs
+                WHERE status = 'completed'
+                  AND EXISTS (SELECT 1 FROM main_training_results x WHERE x.run_id = main_training_runs.id)
+                ORDER BY id DESC LIMIT 1
+                """
+            ).fetchone()
+        else:
+            row = connection.execute(
+                "SELECT categories FROM main_training_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+        return parse_run_categories(row[0] if row else None)
+    except sqlite3.Error:
+        return ()
+    finally:
+        connection.close()

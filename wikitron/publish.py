@@ -16,6 +16,7 @@ from .clients import VALIDATOR_SYSTEM_PROMPT
 from .config import RagConfig
 from .data import chat_example, write_jsonl
 from .main_training import training_example
+from .rag_categories import parse_run_categories
 from .speed import collect_speed
 
 REPO_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -168,6 +169,103 @@ def _rag_manifest(
     return manifest, workspace, rag_file
 
 
+def _training_categories(run: Mapping[str, Any]) -> list[str]:
+    return list(parse_run_categories(run.get("categories")))
+
+
+def _category_payload(
+    training_categories: Sequence[str], rag_categories: Sequence[str]
+) -> dict[str, Any]:
+    return {
+        "description": (
+            "Wikipedia categories used to select LoRA training questions and guide "
+            "the final benchmark topic selection."
+        ),
+        "training_categories": list(training_categories),
+        "rag_categories": list(rag_categories),
+    }
+
+
+def _stage_rag_dataset(
+    *,
+    output_root: Path,
+    repo_id: str,
+    workspace: Path | None,
+    included: Path | None,
+    rag_manifest: Mapping[str, Any],
+    training_categories: Sequence[str],
+) -> Path:
+    """Stage a safe, rebuildable Wikipedia RAG dataset for Hugging Face."""
+
+    package_dir = output_root / "rag-datasets" / repo_id.split("/", 1)[1]
+    if package_dir.exists():
+        shutil.rmtree(package_dir)
+    package_dir.mkdir(parents=True)
+    rag_categories = list(rag_manifest.get("config", {}).get("categories", []))
+    payload = _category_payload(training_categories, rag_categories)
+    _write_json(package_dir / "categories.json", payload)
+    for name in ("install.py", "graphrag_compat.py", "item_checkpoints.py", "progress.py"):
+        source = Path(__file__).with_name(name if name != "install.py" else "rag_installer.py")
+        if source.is_file():
+            shutil.copy2(source, package_dir / name)
+    (package_dir / "install.py").chmod(0o755)
+    (package_dir / "requirements.txt").write_text(
+        "graphrag @ git+https://github.com/microsoft/graphrag.git@" + GRAPHRAG_REVISION
+        + "#subdirectory=packages/graphrag\n", encoding="utf-8",
+    )
+
+    input_dir = package_dir / "input"
+    input_dir.mkdir()
+    input_source = included
+    if input_source is None and workspace is not None:
+        candidate = workspace / "input" / "wikipedia.jsonl"
+        if candidate.is_file():
+            input_source = candidate
+    if input_source is not None:
+        shutil.copy2(input_source, input_dir / input_source.name)
+    dataset_manifest = dict(rag_manifest)
+    if input_source is not None and not dataset_manifest.get("included_file"):
+        dataset_manifest["included_file"] = f"input/{input_source.name}"
+    _write_json(package_dir / "manifest.json", dataset_manifest)
+
+    if workspace is not None:
+        for name in ("source.json", "conversion.json", "index.json"):
+            source = workspace / name
+            if source.is_file():
+                shutil.copy2(source, package_dir / name)
+        settings = workspace / "settings.yaml"
+        if settings.is_file():
+            text = re.sub(
+                r"(?m)^(\s*api_key:\s*).*$", r"\1${GRAPHRAG_API_KEY}",
+                settings.read_text(encoding="utf-8"),
+            )
+            (package_dir / "settings.yaml").write_text(text, encoding="utf-8")
+
+    category_text = ", ".join(rag_categories) if rag_categories else "all articles (no category filter)"
+    training_text = ", ".join(training_categories) if training_categories else "not recorded"
+    (package_dir / "README.md").write_text(
+        "# WikiTron Wikipedia RAG\n\n"
+        f"Hugging Face dataset: `{repo_id}`.\n\n"
+        "This dataset contains the exact Wikipedia RAG source metadata, settings, and "
+        "available input needed to rebuild the corpus with the pinned GraphRAG installer. "
+        "Credentials and model weights are not included.\n\n"
+        "## Categories\n\n"
+        f"- RAG corpus categories: {category_text}\n"
+        f"- LoRA training categories: {training_text}\n\n"
+        "The same category lists are recorded in `categories.json` and `manifest.json`. "
+        "Category filtering uses direct Wikipedia category links; it does not recursively "
+        "expand subcategories.\n\n"
+        "## Rebuild\n\n"
+        "```bash\n"
+        "python -m pip install -r requirements.txt\n"
+        "python install.py\n"
+        "```\n\n"
+        "GraphRAG indexing requires `GRAPHRAG_API_KEY` or the configured `api_base`.\n",
+        encoding="utf-8",
+    )
+    return package_dir
+
+
 def _export_data(
     package_dir: Path,
     results: list[dict[str, Any]],
@@ -258,6 +356,7 @@ def _model_card(
     model_name: str,
     input_model: str,
     speed: Mapping[str, Any],
+    training_categories: Sequence[str] = (),
 ) -> str:
     metadata = [
         "---", "language:", "  - en", "tags:", "  - gguf", "  - lora", "  - rag",
@@ -304,8 +403,14 @@ versus baseline {regression['baseline_mean']:.2f}. Full per-prompt results are i
 - `data/test.jsonl` contains testing prompts, reference answers, baseline/candidate answers,
   validator ratings, reasons, sources, and retrieval evidence.
 - `data/regression.jsonl` contains capability regression prompts and paired ratings.
+- `categories.json` records the exact categories used for training and RAG corpus selection.
 - `prompts/training.md` and `prompts/testing.md` document the exact prompt policies.
 - `AGENTS.md` is the AGENTS/RAG policy used by the candidate run.
+
+## Training categories
+
+The LoRA training questions and final benchmark selection used these categories:
+{', '.join(training_categories) if training_categories else 'not recorded'}.
 
 ## Local Wikipedia RAG
 
@@ -382,6 +487,7 @@ def build_package(
     rag_config: RagConfig,
     rag_workspace: str | Path | None = None,
     rag_file: str | Path | None = None,
+    rag_repo_id: str = "",
     run_id: int | None = None,
     agents_policy: str = "",
     base_model: str = "",
@@ -395,6 +501,8 @@ def build_package(
     validate_repo_id(repo_id)
     if base_model:
         validate_repo_id(base_model)
+    if rag_repo_id:
+        validate_repo_id(rag_repo_id)
     if not LICENSE_PATTERN.fullmatch(license_id):
         raise ValueError("invalid license identifier")
     adapter, database = _resolve(adapter_path), _resolve(database_path)
@@ -406,6 +514,7 @@ def build_package(
     included = _resolve(rag_file) if rag_file is not None else None
     rag_manifest, workspace, included = _rag_manifest(rag_config, workspace, included)
     run, results, regression, regression_results = _load_passed_run(database, run_id)
+    training_categories = _training_categories(run)
     speed = collect_speed(results, regression_results)
     model_name = model_name or run["candidate_model"]
     input_model = input_model or run["baseline_model"]
@@ -423,7 +532,14 @@ def build_package(
     output_root = _resolve(output_dir)
     output_root.parent.mkdir(parents=True, exist_ok=True)
     package_dir = output_root / repo_id.split("/", 1)[1]
+    rag_input = included
+    if rag_input is None and workspace is not None:
+        candidate = workspace / "input" / "wikipedia.jsonl"
+        if candidate.is_file():
+            rag_input = candidate
     required = adapter.stat().st_size + (included.stat().st_size if included else 0)
+    if rag_repo_id and rag_input is not None:
+        required += rag_input.stat().st_size
     usage = shutil.disk_usage(output_root if output_root.exists() else output_root.parent)
     if usage.free < required + usage.total * 0.20:
         raise ValueError("publishing would leave less than 20% free SSD space")
@@ -433,6 +549,12 @@ def build_package(
     packaged_adapter = package_dir / adapter.name
     shutil.copy2(adapter, packaged_adapter)
     _export_data(package_dir, results, regression_results, policy)
+    _write_json(
+        package_dir / "categories.json",
+        _category_payload(
+            training_categories, rag_manifest.get("config", {}).get("categories", [])
+        ),
+    )
     (package_dir / "AGENTS.md").write_text(policy + "\n", encoding="utf-8")
     prompts = package_dir / "prompts"
     prompts.mkdir()
@@ -497,6 +619,7 @@ def build_package(
         "model_name": model_name, "input_model": input_model,
         "baseline_model": run["baseline_model"], "candidate_model": run["candidate_model"],
         "validator_model": run["validator_model"],
+        "training_categories": training_categories,
         "baseline": {"mean": run["baseline_mean"], "std_dev": run["baseline_std_dev"]},
         "candidate": {"mean": run["candidate_mean"], "std_dev": run["candidate_std_dev"]},
         "improvement_threshold": run["improvement_threshold"], "improvement_passed": True,
@@ -518,17 +641,31 @@ def build_package(
     _write_license(package_dir, license_id)
     (package_dir / "README.md").write_text(
         _model_card(
-            repo_id, run, regression, adapter.name, license_id, base_model, model_name, input_model, speed
+            repo_id, run, regression, adapter.name, license_id, base_model, model_name, input_model,
+            speed, training_categories,
         ), encoding="utf-8"
     )
     _write_json(package_dir / "package-manifest.json", {
         "repo_id": repo_id, "created_at": datetime.now(timezone.utc).isoformat(),
         "run_id": run["id"], "model_name": model_name, "input_model": input_model,
+        "training_categories": training_categories,
         "adapter": {"file": adapter.name, "sha256": _sha256(adapter)},
         "rag": rag_manifest,
+        "rag_dataset_repo_id": rag_repo_id or None,
         "speed": speed,
     })
-    return {"package_dir": package_dir, "repo_id": repo_id, "run_id": run["id"]}
+    result = {"package_dir": package_dir, "repo_id": repo_id, "run_id": run["id"]}
+    if rag_repo_id:
+        result["rag_package_dir"] = _stage_rag_dataset(
+            output_root=output_root,
+            repo_id=rag_repo_id,
+            workspace=workspace,
+            included=included,
+            rag_manifest=rag_manifest,
+            training_categories=training_categories,
+        )
+        result["rag_repo_id"] = rag_repo_id
+    return result
 
 
 def publish_package(
@@ -542,6 +679,7 @@ def publish_package(
 
     result = build_package(**kwargs)
     result["uploaded"] = False
+    result["rag_uploaded"] = False
     if not upload:
         return result
     executable = shutil.which(hf_executable)
@@ -559,4 +697,22 @@ def publish_package(
     except (OSError, subprocess.CalledProcessError) as exc:
         raise ValueError(f"Hugging Face upload failed: {exc}") from exc
     result.update({"uploaded": True, "url": f"https://huggingface.co/{repo_id}"})
+    rag_repo_id = result.get("rag_repo_id", "")
+    rag_package_dir = result.get("rag_package_dir")
+    result["rag_uploaded"] = False
+    if rag_repo_id and rag_package_dir is not None:
+        rag_command = [
+            executable, "upload", rag_repo_id, str(rag_package_dir), ".",
+            "--repo-type", "dataset", "--commit-message", f"Publish Wikipedia RAG {rag_repo_id}",
+        ]
+        if private:
+            rag_command.append("--private")
+        try:
+            subprocess.run(rag_command, check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise ValueError(f"Hugging Face RAG dataset upload failed: {exc}") from exc
+        result.update({
+            "rag_uploaded": True,
+            "rag_url": f"https://huggingface.co/datasets/{rag_repo_id}",
+        })
     return result

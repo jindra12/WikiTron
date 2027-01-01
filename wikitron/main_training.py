@@ -7,6 +7,7 @@ import math
 import sqlite3
 import time
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -23,6 +24,11 @@ from .config import MainTrainingConfig, TrainingConfig
 from .data import chat_example, write_jsonl
 from .model_input import is_huggingface_repo
 from .pipeline import extract_json_object
+from .rag_categories import (
+    normalize_category,
+    parse_run_categories,
+    resolve_training_categories,
+)
 from .speed import complete_with_speed, ensure_speed_columns
 from .training import adapter_path, checkpoint_exists, train, train_with_deadline
 
@@ -33,12 +39,21 @@ def build_question_generation_prompt(
     weak_areas: Sequence[str] = (),
     previous_prompts: Sequence[str] = (),
     model_name: str = "tested model",
+    categories: Sequence[str] = (),
 ) -> str:
     """Ask the validator for a verified question/answer batch."""
 
     if count <= 0 or offset < 0:
         raise ValueError("question batch count must be positive and offset non-negative")
     weak_text = ", ".join(weak_areas) if weak_areas else "medicine, history, geography, and other weak areas"
+    if categories:
+        category_instruction = (
+            "Use only these Wikipedia categories as the topics: "
+            + ", ".join(categories)
+            + ". Each example's 'category' field must be exactly one of those category names."
+        )
+    else:
+        category_instruction = "Use a short subject category such as medicine, history, or geography."
     return (
         f"You are the WikiTron validator. Research reliable "
         f"sources before writing reference answers. Identify what {model_name} is likely "
@@ -47,19 +62,26 @@ def build_question_generation_prompt(
         "correct, concise, and supported by sources. Do not repeat previous prompts.\n"
         "Return only a JSON object with an 'examples' list of exactly the requested number "
         "of objects. Each object must have non-empty string fields 'prompt', 'answer', and "
-        "'category'. Use a short subject category such as medicine, history, or geography.\n"
-        "Previous prompts: "
+        "'category'. "
+        + category_instruction
+        + "\nPrevious prompts: "
         + json.dumps(list(previous_prompts), ensure_ascii=False)
     )
 
 
-def parse_question_batch(text: str, expected_count: int) -> list[dict[str, str]]:
+def parse_question_batch(
+    text: str, expected_count: int, categories: Sequence[str] = ()
+) -> list[dict[str, str]]:
     """Validate the validator's question/reference-answer JSON batch."""
 
     value = extract_json_object(text)
     raw_examples = value.get("examples")
     if not isinstance(raw_examples, list) or len(raw_examples) != expected_count:
         raise ValueError(f"validator must return exactly {expected_count} question examples")
+    allowed_categories = {
+        normalize_category(category).casefold(): normalize_category(category)
+        for category in categories
+    }
     examples: list[dict[str, str]] = []
     for item in raw_examples:
         if not isinstance(item, Mapping):
@@ -70,6 +92,18 @@ def parse_question_batch(text: str, expected_count: int) -> list[dict[str, str]]
             if not isinstance(field, str) or not field.strip():
                 raise ValueError(f"generated question field {key} must be a non-empty string")
             example[key] = field
+        if allowed_categories:
+            try:
+                category = normalize_category(example["category"])
+            except ValueError as exc:
+                raise ValueError(f"invalid generated question category: {example['category']!r}") from exc
+            key = category.casefold()
+            if key not in allowed_categories:
+                raise ValueError(
+                    f"generated question category {example['category']!r} is not one of "
+                    + ", ".join(allowed_categories.values())
+                )
+            example["category"] = allowed_categories[key]
         examples.append(example)
     return examples
 
@@ -272,7 +306,8 @@ class MainTrainingStore:
                 regression_run_id INTEGER,
                 regression_threshold REAL,
                 regression_passed INTEGER,
-                agents_policy TEXT NOT NULL DEFAULT ''
+                agents_policy TEXT NOT NULL DEFAULT '',
+                categories TEXT NOT NULL DEFAULT '[]'
             );
             CREATE TABLE IF NOT EXISTS main_training_results (
                 run_id INTEGER NOT NULL,
@@ -312,15 +347,24 @@ class MainTrainingStore:
         candidate_model: str,
         validator_model: str,
         agents_policy: str = "",
+        categories: Sequence[str] = (),
     ) -> int:
         assert self.connection is not None
         cursor = self.connection.execute(
             """
             INSERT INTO main_training_runs
-                (question_count, baseline_model, candidate_model, validator_model, status, agents_policy)
-            VALUES (?, ?, ?, ?, 'running', ?)
+                (question_count, baseline_model, candidate_model, validator_model, status,
+                 agents_policy, categories)
+            VALUES (?, ?, ?, ?, 'running', ?, ?)
             """,
-            (question_count, baseline_model, candidate_model, validator_model, agents_policy),
+            (
+                question_count,
+                baseline_model,
+                candidate_model,
+                validator_model,
+                agents_policy,
+                json.dumps(list(categories), ensure_ascii=False),
+            ),
         )
         self.connection.commit()
         return int(cursor.lastrowid)
@@ -556,6 +600,9 @@ def run_main_training(
     resume_run_id: int | None = None,
     deadline: float | None = None,
     stage_callback: Callable[[str, str, Mapping[str, Any] | None], None] | None = None,
+    rag_config: Any | None = None,
+    rag_workspace: str | Path | None = None,
+    categories: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Run baseline, AGENTS/RAG gate, optional LoRA training, and regression gate."""
 
@@ -581,18 +628,30 @@ def run_main_training(
     output_dir.mkdir(parents=True, exist_ok=True)
     rag_trainee = RagChatClient(baseline_client, retriever, policy=policy)
     capability_config = capability_config or CapabilityConfig(database=config.database)
+    categories = tuple(categories)
     run_id: int | None = resume_run_id
     adapter = None
     question_count = config.question_count
     try:
         with MainTrainingStore(database) as store:
             if run_id is None:
+                if rag_config is not None:
+                    categories, _ = resolve_training_categories(
+                        rag_config,
+                        validator_client=validator_client,
+                        database_path=database,
+                        model_name=_model_name(baseline_client),
+                        workspace=rag_workspace,
+                        weak_areas=[capability_config.capabilities]
+                        if capability_config.capabilities else None,
+                    )
                 run_id = store.start_run(
                     question_count=question_count,
                     baseline_model=_model_name(baseline_client),
                     candidate_model=_model_name(candidate_client),
                     validator_model=_model_name(validator_client),
                     agents_policy=policy,
+                    categories=categories,
                 )
                 examples: list[dict[str, Any]] = []
                 seen: set[str] = set()
@@ -610,6 +669,7 @@ def run_main_training(
                 examples = store.get_results(run_id)
                 seen = {item["prompt"] for item in examples}
                 weak_areas = _weak_areas(examples)
+                categories = parse_run_categories(saved_run.get("categories"))
 
             def notify(stage: str, status: str, details: Mapping[str, Any] | None = None) -> None:
                 if stage_callback is not None:
@@ -644,6 +704,7 @@ def run_main_training(
                     "database": str(database),
                     "output_dir": str(output_dir),
                     "results": examples,
+                    "categories": list(categories),
                     "passed": False,
                 }
 
@@ -664,10 +725,11 @@ def run_main_training(
                             weak_areas=weak_areas,
                             previous_prompts=[item["prompt"] for item in examples[-32:]],
                             model_name=_model_name(baseline_client),
+                            categories=categories,
                         )
                     ),
                     expected_count=count,
-                    parse_batch=parse_question_batch,
+                    parse_batch=partial(parse_question_batch, categories=categories),
                 )
                 for item in batch:
                     if item["prompt"] in seen:
@@ -777,6 +839,11 @@ def run_main_training(
 
                 notify("regression", "running")
                 rag_candidate = RagChatClient(candidate_client, retriever, policy=policy)
+                regression_config = capability_config
+                if categories:
+                    regression_config = replace(
+                        capability_config, capabilities=", ".join(categories)
+                    )
                 regression_options: dict[str, Any] = {
                     "database_path": database,
                     "regression_std_dev": config.regression_std_dev,
@@ -788,7 +855,7 @@ def run_main_training(
                 if stage_callback is not None:
                     regression_options["stage_callback"] = stage_callback
                 regression = run_capability_workflow(
-                    baseline_client, rag_candidate, validator_client, capability_config,
+                    baseline_client, rag_candidate, validator_client, regression_config,
                     **regression_options,
                 )
                 regression_run_id = regression["run_id"]
@@ -810,6 +877,7 @@ def run_main_training(
                 "improvement_threshold": improvement_threshold,
                 "improvement_passed": improvement_passed,
                 "regression": regression,
+                "categories": list(categories),
                 "passed": overall_passed,
                 "adapter": adapter,
             }

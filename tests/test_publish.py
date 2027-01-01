@@ -34,6 +34,7 @@ class PublishTests(unittest.TestCase):
             run_id = store.start_run(
                 question_count=1, baseline_model="base", candidate_model="base",
                 validator_model="validator", agents_policy=agents_policy,
+                categories=("history",),
             )
             item = {"prompt": "question", "answer": "reference", "category": "history"}
             store.add_baseline_result(
@@ -104,6 +105,13 @@ class PublishTests(unittest.TestCase):
             adapter = root / "adapter.lora.gguf"
             adapter.write_bytes(b"adapter")
             workspace = self._workspace(root)
+            conversion = json.loads((workspace / "conversion.json").read_text())
+            conversion["categories"] = ["Medicine", "Physics"]
+            (workspace / "conversion.json").write_text(json.dumps(conversion), encoding="utf-8")
+            (workspace / "input").mkdir()
+            (workspace / "input" / "wikipedia.jsonl").write_text(
+                '{"id":"1","title":"Alpha","text":"fact [[Category:Medicine]]"}\n', encoding="utf-8"
+            )
             benchmarks = root / "benchmarks"
             benchmarks.mkdir()
             (benchmarks / "benchmark-results.json").write_text("[]\n", encoding="utf-8")
@@ -111,6 +119,7 @@ class PublishTests(unittest.TestCase):
             result = build_package(
                 repo_id="jindra12/WikiTron-Test", adapter_path=adapter, database_path=database,
                 output_dir=root / "out", rag_config=self._config(root), rag_workspace=workspace,
+                rag_repo_id="jindra12/WikiTron-RAG-Test",
                 run_id=run_id, base_model="org/base",
                 model_name="jindra12/Custom-WikiTron", input_model="models/custom.gguf",
                 benchmark_dir=benchmarks,
@@ -153,6 +162,23 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(manifest["config"]["chunk_size"], 262144)
             self.assertEqual(manifest["sources"]["urls"], ["https://example.test/wikipedia.xml.bz2"])
             self.assertNotIn("secret", (package / "rag/settings.yaml").read_text())
+            categories = json.loads((package / "categories.json").read_text())
+            self.assertEqual(categories["training_categories"], ["history"])
+            rag_package = Path(result["rag_package_dir"])
+            self.assertTrue((rag_package / "input/wikipedia.jsonl").is_file())
+            self.assertTrue((rag_package / "requirements.txt").is_file())
+            self.assertIn("Medicine", (rag_package / "README.md").read_text())
+            rag_categories = json.loads((rag_package / "categories.json").read_text())
+            self.assertEqual(rag_categories["training_categories"], ["history"])
+            self.assertEqual(rag_categories["rag_categories"], ["Medicine", "Physics"])
+            rag_manifest = json.loads((rag_package / "manifest.json").read_text())
+            self.assertEqual(rag_manifest["included_file"], "input/wikipedia.jsonl")
+            rebuilt = root / "rag-rebuilt"
+            subprocess.run(
+                [sys.executable, str(rag_package / "install.py"), "--workspace", str(rebuilt), "--skip-index"],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertTrue((rebuilt / "input/wikipedia.jsonl").is_file())
 
     def test_included_rag_file_runs_standalone_installer(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -202,6 +228,21 @@ class PublishTests(unittest.TestCase):
             result = publish_package(repo_id="org/model", upload=True)
             self.assertTrue(result["uploaded"])
             self.assertEqual(run.call_args.args[0][:3], ["/usr/bin/hf", "upload", "org/model"])
+
+    def test_rag_dataset_upload_command(self):
+        with patch("wikitron.publish.build_package", return_value={
+            "package_dir": Path("/tmp/package"), "repo_id": "org/model", "run_id": 1,
+            "rag_package_dir": Path("/tmp/rag"), "rag_repo_id": "org/rag",
+        }), patch("wikitron.publish.shutil.which", return_value="/usr/bin/hf"), patch(
+            "wikitron.publish.subprocess.run"
+        ) as run:
+            result = publish_package(repo_id="org/model", upload=True, private=True)
+            self.assertTrue(result["rag_uploaded"])
+            self.assertEqual(run.call_count, 2)
+            command = run.call_args_list[1].args[0]
+            self.assertEqual(command[:4], ["/usr/bin/hf", "upload", "org/rag", "/tmp/rag"])
+            self.assertIn("dataset", command)
+            self.assertIn("--private", command)
 
 
 if __name__ == "__main__":
