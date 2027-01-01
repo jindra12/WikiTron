@@ -91,7 +91,7 @@ class MainTrainingTests(unittest.TestCase):
 
     def test_question_categories_are_validated_and_canonicalized(self):
         prompt = build_question_generation_prompt(
-            1, 0, categories=("Medicine", "Physics")
+            1, 0, weak_areas=("history",), categories=("Medicine", "Physics")
         )
         self.assertIn("Use only these Wikipedia categories", prompt)
         examples = parse_question_batch(
@@ -106,6 +106,31 @@ class MainTrainingTests(unittest.TestCase):
                 1,
                 categories=("Medicine", "Physics"),
             )
+
+    def test_question_generation_requires_weak_areas(self):
+        with self.assertRaisesRegex(ValueError, "weak areas"):
+            build_question_generation_prompt(1, 0)
+
+    def test_empty_weak_areas_stop_before_question_generation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "results.sqlite3"
+            config = MainTrainingConfig(
+                question_count=1, batch_size=1, database=str(database),
+                output_dir=str(root / "output"),
+            )
+            validator = FakeValidator()
+            with self.assertRaisesRegex(ValueError, "weak areas are required"):
+                run_main_training(
+                    FakeClient("baseline", "base"),
+                    FakeClient("candidate", "candidate"),
+                    validator,
+                    FakeRetriever(),
+                    config,
+                    agents_policy="Doubt everything",
+                )
+            self.assertEqual(validator.calls, [])
+            self.assertFalse(database.exists())
 
     def test_rag_client_retrieves_and_adds_policy(self):
         tested = FakeClient()
@@ -213,6 +238,7 @@ class MainTrainingTests(unittest.TestCase):
                     capability_config=CapabilityConfig(count=1, database=str(database)),
                     training_config=training_config,
                     agents_policy="Doubt everything",
+                    initial_weak_areas=("history",),
                     stage_callback=lambda stage, status, details: progress.append((stage, status, details)),
                 )
             self.assertTrue(result["passed"])
@@ -290,6 +316,7 @@ class MainTrainingTests(unittest.TestCase):
                         config,
                         training_config=training_config,
                         agents_policy="Doubt everything",
+                        initial_weak_areas=("history",),
                     )
             self.assertFalse(result["passed"])
             self.assertIsNone(result["regression"])
@@ -316,6 +343,7 @@ class MainTrainingTests(unittest.TestCase):
                     FakeClient("baseline", "base"), FakeClient("candidate", "candidate"),
                     FakeValidator(), FakeRetriever(), config,
                     agents_policy="Doubt everything", deadline=100,
+                    initial_weak_areas=("history",),
                 )
             self.assertTrue(paused["paused"])
             self.assertEqual(paused["stage"], "answer")
@@ -365,6 +393,7 @@ class MainTrainingTests(unittest.TestCase):
                     FakeClient("baseline", "base"), FakeClient("candidate", "candidate", rag_answer="rag"),
                     FakeValidator(), FakeRetriever(), config,
                     training_config=training_config, agents_policy="Doubt everything",
+                    initial_weak_areas=("history",),
                 )
             self.assertEqual(paused["stage"], "regression")
             with patch("wikitron.main_training.train") as train_run, patch(

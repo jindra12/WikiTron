@@ -177,7 +177,9 @@ def build_category_selection_prompt(
 
     if count <= 0:
         raise ValueError("category count must be positive")
-    weak_text = ", ".join(weak_areas) if weak_areas else "No saved ratings; use general difficulty."
+    if not weak_areas:
+        raise ValueError("weak areas are required for category selection")
+    weak_text = ", ".join(weak_areas)
     suggestions = ", ".join(CATEGORY_SUGGESTIONS)
     if time_budget_hours is None and rag_config is not None:
         time_budget_hours = getattr(rag_config, "rag_time_budget_hours", None)

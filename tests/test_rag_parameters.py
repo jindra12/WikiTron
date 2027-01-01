@@ -81,6 +81,14 @@ class RagParameterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_category_selection(json.dumps({"categories": ["Medicine", "medicine"]}), 2)
 
+    def test_category_selection_requires_weak_areas(self):
+        client = Validator(json.dumps({"categories": ["Medicine"]}))
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "results.sqlite3"
+            with self.assertRaisesRegex(ValueError, "weak areas"):
+                select_categories(client, 1, database)
+        self.assertEqual(client.calls, [])
+
     def test_auto_selection_prefers_saved_weaknesses(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "results.sqlite3"
@@ -125,10 +133,20 @@ class RagParameterTests(unittest.TestCase):
             with bz2.open(dump, "wt", encoding="utf-8") as stream:
                 stream.write(xml)
             client = Validator(json.dumps({"categories": ["Medicine", "History"]}))
+            database = root / "results.sqlite3"
+            with sqlite3.connect(database) as connection:
+                connection.executescript("""
+                    CREATE TABLE capability_runs (id INTEGER PRIMARY KEY, status TEXT);
+                    CREATE TABLE capability_results (run_id INTEGER, ability TEXT, baseline_rating REAL);
+                    INSERT INTO capability_runs VALUES (1, 'completed');
+                    INSERT INTO capability_results VALUES (1, 'medicine', 10);
+                """)
             config = RagConfig(
                 root=str(root / "rag"), dump_url=dump.as_uri(), category="auto", category_count=2,
             )
-            result = initialize_rag(config, skip_index=True, validator_client=client)
+            result = initialize_rag(
+                config, skip_index=True, validator_client=client, category_database=database
+            )
             self.assertEqual(result["categories"], ["Medicine", "History"])
             workspace = Path(result["workspace"])
             rows = [json.loads(line) for line in (workspace / "input/wikipedia.jsonl").read_text().splitlines()]

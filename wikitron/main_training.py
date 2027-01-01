@@ -25,6 +25,7 @@ from .data import chat_example, write_jsonl
 from .model_input import is_huggingface_repo
 from .pipeline import extract_json_object
 from .rag_categories import (
+    load_weak_areas,
     normalize_category,
     parse_run_categories,
     resolve_training_categories,
@@ -45,7 +46,9 @@ def build_question_generation_prompt(
 
     if count <= 0 or offset < 0:
         raise ValueError("question batch count must be positive and offset non-negative")
-    weak_text = ", ".join(weak_areas) if weak_areas else "medicine, history, geography, and other weak areas"
+    if not weak_areas:
+        raise ValueError("weak areas are required for question generation")
+    weak_text = ", ".join(weak_areas)
     if categories:
         category_instruction = (
             "Use only these Wikipedia categories as the topics: "
@@ -634,6 +637,7 @@ def run_main_training(
     rag_config: Any | None = None,
     rag_workspace: str | Path | None = None,
     categories: Sequence[str] = (),
+    initial_weak_areas: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Run baseline, AGENTS/RAG gate, optional LoRA training, and regression gate."""
 
@@ -662,6 +666,9 @@ def run_main_training(
     categories = tuple(categories)
     run_id: int | None = resume_run_id
     if run_id is None:
+        initial_weak_areas = tuple(initial_weak_areas) or tuple(load_weak_areas(database))
+        if not initial_weak_areas:
+            raise ValueError("weak areas are required; run capability evaluation first")
         _prepare_rag_for_training(
             retriever,
             rag_config,
@@ -682,8 +689,7 @@ def run_main_training(
                         database_path=database,
                         model_name=_model_name(baseline_client),
                         workspace=rag_workspace,
-                        weak_areas=[capability_config.capabilities]
-                        if capability_config.capabilities else None,
+                        weak_areas=initial_weak_areas,
                     )
                 run_id = store.start_run(
                     question_count=question_count,
@@ -695,7 +701,7 @@ def run_main_training(
                 )
                 examples: list[dict[str, Any]] = []
                 seen: set[str] = set()
-                weak_areas: list[str] = []
+                weak_areas = list(initial_weak_areas)
                 regression_run_id = None
             else:
                 saved_run = store.get_run(run_id)
@@ -751,6 +757,8 @@ def run_main_training(
             def expired() -> bool:
                 return deadline is not None and time.time() >= deadline
 
+            if not weak_areas:
+                raise ValueError("weak areas are required; run capability evaluation first")
             notify("generate", "running", {"completed": len(examples), "total": question_count})
             while len(examples) < question_count:
                 if expired():
