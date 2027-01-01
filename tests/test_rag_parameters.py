@@ -1,0 +1,162 @@
+import bz2
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from wikitron.cli import build_parser
+from wikitron.config import RagConfig
+from wikitron.rag import configure_settings, convert_dump, initialize_rag
+from wikitron.rag_categories import (
+    load_weak_areas,
+    parse_category_selection,
+    select_categories,
+)
+from wikitron.rag_installer import configure_settings as configure_standalone_settings
+
+
+class Validator:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def complete(self, messages, **kwargs):
+        self.calls.append((messages, kwargs))
+        return self.response
+
+
+class RagParameterTests(unittest.TestCase):
+    def test_defaults_validation_and_cli_options(self):
+        config = RagConfig()
+        self.assertEqual(config.category, "auto")
+        self.assertEqual(config.category_count, 3)
+        self.assertEqual(config.chunk_size, 262144)
+        self.assertEqual(config.embedding_batch_size, 4)
+        self.assertEqual(config.max_gleanings, 0)
+        for values in (
+            {"category_count": 0},
+            {"embedding_batch_size": 0},
+            {"max_gleanings": -1},
+        ):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                RagConfig(**values).validate()
+        args = build_parser().parse_args([
+            "init-rag", "--category", "Medicine,Physics", "--category-count", "2",
+            "--chunk-size", "128k", "--embedding-batch-size", "8", "--max-gleanings", "2",
+        ])
+        self.assertEqual(args.category, "Medicine,Physics")
+        self.assertEqual(args.category_count, 2)
+        self.assertEqual(args.chunk_size, 131072)
+        self.assertEqual(args.embedding_batch_size, 8)
+        self.assertEqual(args.max_gleanings, 2)
+
+    def test_category_filtering_uses_wikitext_category_links(self):
+        xml = """<mediawiki>
+          <page><title>Alpha</title><id>1</id><revision><text>Alpha [[Category:Medicine]].</text></revision></page>
+          <page><title>Beta</title><id>2</id><revision><text>Beta [[Category:Physics]].</text></revision></page>
+          <page><title>Gamma</title><id>3</id><revision><text>Uncategorized.</text></revision></page>
+        </mediawiki>"""
+        with tempfile.TemporaryDirectory() as directory:
+            dump = Path(directory) / "wikipedia.xml.bz2"
+            with bz2.open(dump, "wt", encoding="utf-8") as stream:
+                stream.write(xml)
+            output = Path(directory) / "input.jsonl"
+            self.assertEqual(convert_dump([dump], output, categories=("medicine",)), 1)
+            rows = [json.loads(line) for line in output.read_text().splitlines()]
+            self.assertEqual([row["title"] for row in rows], ["Alpha"])
+
+    def test_validator_selects_exact_categories_from_weak_areas(self):
+        client = Validator(json.dumps({"categories": ["Category:Medicine", "Physics"]}))
+        selected = select_categories(
+            client, 2, "unused.sqlite3", model_name="weak-model", weak_areas=["medicine"]
+        )
+        self.assertEqual(selected, ("Medicine", "Physics"))
+        messages, kwargs = client.calls[0]
+        self.assertIn("weak-model", messages[-1]["content"])
+        self.assertIn("medicine", messages[-1]["content"])
+        self.assertIsNone(kwargs["max_tokens"])
+        with self.assertRaises(ValueError):
+            parse_category_selection(json.dumps({"categories": ["Medicine", "medicine"]}), 2)
+
+    def test_weak_areas_come_from_latest_completed_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "results.sqlite3"
+            with sqlite3.connect(database) as connection:
+                connection.executescript("""
+                    CREATE TABLE main_training_runs (id INTEGER PRIMARY KEY, status TEXT);
+                    CREATE TABLE main_training_results (
+                        run_id INTEGER, category TEXT, baseline_rating REAL
+                    );
+                    INSERT INTO main_training_runs VALUES (1, 'completed'), (2, 'completed');
+                    INSERT INTO main_training_results VALUES
+                        (1, 'medicine', 90), (1, 'physics', 20),
+                        (2, 'history', 10), (2, 'medicine', 80);
+                """)
+            self.assertEqual(load_weak_areas(database), ["history", "medicine"])
+
+    def test_initialize_rag_persists_validator_selected_categories(self):
+        xml = """<mediawiki>
+          <page><title>Alpha</title><id>1</id><revision><text>Alpha [[Category:Medicine]].</text></revision></page>
+          <page><title>Beta</title><id>2</id><revision><text>Beta [[Category:Physics]].</text></revision></page>
+          <page><title>Gamma</title><id>3</id><revision><text>Gamma [[Category:History]].</text></revision></page>
+        </mediawiki>"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dump = root / "wikipedia.xml.bz2"
+            with bz2.open(dump, "wt", encoding="utf-8") as stream:
+                stream.write(xml)
+            client = Validator(json.dumps({"categories": ["Medicine", "History"]}))
+            config = RagConfig(
+                root=str(root / "rag"), dump_url=dump.as_uri(), category="auto", category_count=2,
+            )
+            result = initialize_rag(config, skip_index=True, validator_client=client)
+            self.assertEqual(result["categories"], ["Medicine", "History"])
+            workspace = Path(result["workspace"])
+            rows = [json.loads(line) for line in (workspace / "input/wikipedia.jsonl").read_text().splitlines()]
+            self.assertEqual([row["title"] for row in rows], ["Alpha", "Gamma"])
+            marker = json.loads((workspace / "conversion.json").read_text())
+            self.assertEqual(marker["categories"], ["Medicine", "History"])
+
+    def test_both_settings_writers_apply_extraction_and_embedding_parameters(self):
+        settings = """completion_models:
+  default:
+    model: old
+embedding_models:
+  default:
+    model: old
+input:
+  type: text
+chunking:
+  size: 1200
+embed_text:
+  batch_size: 16
+extract_graph:
+  max_gleanings: 1
+extract_claims:
+  max_gleanings: 1
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.yaml"
+            path.write_text(settings, encoding="utf-8")
+            configure_settings(path, RagConfig(
+                model="new", embedding_model="new-embedding", chunk_size=8192,
+                embedding_batch_size=7, max_gleanings=2,
+            ))
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("size: 8192", text)
+            self.assertIn("batch_size: 7", text)
+            self.assertEqual(text.count("max_gleanings: 2"), 2)
+            path.write_text(settings, encoding="utf-8")
+            configure_standalone_settings(path, {
+                "model": "new", "embedding_model": "new-embedding", "chunk_size": 8192,
+                "embedding_batch_size": 7, "max_gleanings": 2,
+            })
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("size: 8192", text)
+            self.assertIn("batch_size: 7", text)
+            self.assertEqual(text.count("max_gleanings: 2"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

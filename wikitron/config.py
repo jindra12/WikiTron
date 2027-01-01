@@ -238,12 +238,16 @@ class RagConfig:
     size: str = "small"
     root: str = "rag"
     articles: int = 0
+    category: str = "auto"
+    category_count: int = 3
     dump_url: str = ""
     model: str = "gpt-4.1"
     embedding_model: str = "text-embedding-3-large"
     method: str = "standard"
     concurrent_requests: int = 2
     chunk_size: int = 262144
+    embedding_batch_size: int = 4
+    max_gleanings: int = 0
     api_base: str = ""
     api_key_env: str = "GRAPHRAG_API_KEY"
     use_validator: bool = True
@@ -263,6 +267,14 @@ class RagConfig:
             raise ValueError("rag api_key_env must be a string and use_validator must be boolean")
         if self.articles < 0:
             raise ValueError("rag articles cannot be negative")
+        if not isinstance(self.category, str) or not self.category.strip():
+            raise ValueError("rag category must be a non-empty string")
+        if (
+            not isinstance(self.category_count, int)
+            or isinstance(self.category_count, bool)
+            or self.category_count <= 0
+        ):
+            raise ValueError("rag category_count must be a positive integer")
         if self.method not in {"standard", "fast"}:
             raise ValueError("rag method must be standard or fast")
         if (
@@ -273,12 +285,16 @@ class RagConfig:
             raise ValueError("rag concurrent_requests must be a positive integer")
         if self.timeout_seconds <= 0:
             raise ValueError("rag timeout_seconds must be positive")
+        for name in ("chunk_size", "embedding_batch_size"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise ValueError(f"rag {name} must be a positive integer")
         if (
-            not isinstance(self.chunk_size, int)
-            or isinstance(self.chunk_size, bool)
-            or self.chunk_size <= 0
+            not isinstance(self.max_gleanings, int)
+            or isinstance(self.max_gleanings, bool)
+            or self.max_gleanings < 0
         ):
-            raise ValueError("rag chunk_size must be a positive integer")
+            raise ValueError("rag max_gleanings must be a non-negative integer")
         if self.unobtrusive is not None and not isinstance(self.unobtrusive, bool):
             raise ValueError("rag unobtrusive must be a boolean or null")
         if not isinstance(self.unobtrusive_router_url, str):

@@ -11,12 +11,19 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Sequence
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 GRAPHRAG_CONCURRENT_REQUESTS = 2
 GRAPHRAG_CHUNK_SIZE = 262144
+GRAPHRAG_EMBEDDING_BATCH_SIZE = 4
+GRAPHRAG_MAX_GLEANINGS = 0
+_CATEGORY_LINK = re.compile(
+    r"\[\[\s*Category\s*:\s*(?P<name>[^\[\]|#]+?)(?:#[^\[\]|]*)?(?:\|[^\[\]]*)?\]\]",
+    re.IGNORECASE,
+)
 
 
 def _chunk_size(value: str) -> int:
@@ -42,11 +49,52 @@ def _child_text(element: ET.Element | None, name: str) -> str:
     return ""
 
 
-def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) -> int:
+def _normalize_category(value: str) -> str:
+    category = re.sub(r"^\s*Category\s*:\s*", "", value.strip(), flags=re.IGNORECASE)
+    category = re.sub(r"\s+", " ", category.replace("_", " ")).strip()
+    if not category or any(character in category for character in "[]|"):
+        raise ValueError(f"invalid Wikipedia category: {value!r}")
+    return category
+
+
+def _parse_categories(value: str | Sequence[str]) -> tuple[str, ...]:
+    if isinstance(value, str):
+        if value.strip().casefold() in {"", "all", "none", "auto"}:
+            return ()
+        raw_categories = value.split(",")
+    else:
+        raw_categories = value
+    categories: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_categories:
+        category = _normalize_category(str(raw))
+        if category.casefold() not in seen:
+            categories.append(category)
+            seen.add(category.casefold())
+    return tuple(categories)
+
+
+def _category_matches(text: str, categories: Sequence[str]) -> bool:
+    if not categories:
+        return True
+    selected = {_normalize_category(category).casefold() for category in categories}
+    for match in _CATEGORY_LINK.finditer(text):
+        if _normalize_category(match.group("name")).casefold() in selected:
+            return True
+    return False
+
+
+def convert_dump(
+    paths: list[Path],
+    output_path: Path,
+    max_articles: int = 0,
+    categories: Sequence[str] = (),
+) -> int:
     """Convert Wikimedia XML bz2 files to GraphRAG JSONL without WikiTron installed."""
 
     if not paths:
         raise RuntimeError("no Wikipedia dump files were selected")
+    selected = tuple(_normalize_category(category) for category in categories)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     partial = output_path.with_name(output_path.name + ".part")
     count = 0
@@ -64,7 +112,7 @@ def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) ->
                             None,
                         )
                         text = _child_text(revision, "text")
-                        if title and text:
+                        if title and text and _category_matches(text, selected):
                             row = {"id": page_id or title, "title": title, "text": text}
                             output.write(json.dumps(row, ensure_ascii=True) + "\n")
                             count += 1
@@ -73,7 +121,7 @@ def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) ->
                             break
                 if max_articles and count >= max_articles:
                     break
-    except (OSError, ET.ParseError, UnicodeError) as exc:
+    except (OSError, ET.ParseError, UnicodeError, ValueError) as exc:
         partial.unlink(missing_ok=True)
         raise RuntimeError(f"could not convert Wikipedia dump: {exc}") from exc
     if not count:
@@ -83,9 +131,14 @@ def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) ->
     return count
 
 
-def _normalize_jsonl(source: Path, destination: Path) -> int:
+def _normalize_jsonl(
+    source: Path,
+    destination: Path,
+    categories: Sequence[str] = (),
+) -> int:
     """Copy JSONL with ASCII escapes so GraphRAG does not split Unicode separators."""
 
+    selected = tuple(_normalize_category(category) for category in categories)
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(destination.name + ".part")
     count = 0
@@ -100,6 +153,8 @@ def _normalize_jsonl(source: Path, destination: Path) -> int:
                     raise ValueError(f"invalid JSONL at {source}:{line_number}") from exc
                 if not isinstance(row, dict):
                     raise ValueError(f"JSONL row is not an object at {source}:{line_number}")
+                if not _category_matches(str(row.get("text", "")), selected):
+                    continue
                 output.write(json.dumps(row, ensure_ascii=True) + "\n")
                 count += 1
     except (OSError, UnicodeError, ValueError) as exc:
@@ -197,6 +252,22 @@ def _set_chunking_size(lines: list[str], chunk_size: int) -> None:
         lines[index] = f"  size: {chunk_size}"
 
 
+def _set_workflow_setting(lines: list[str], section: str, key: str, value: int) -> None:
+    try:
+        start, end = _section_bounds(lines, section)
+    except RuntimeError:
+        lines.extend([f"{section}:", f"  {key}: {value}"])
+        return
+    index = next(
+        (index for index in range(start + 1, end) if lines[index].startswith(f"  {key}:")),
+        None,
+    )
+    if index is None:
+        lines.insert(start + 1, f"  {key}: {value}")
+    else:
+        lines[index] = f"  {key}: {value}"
+
+
 def _set_model_settings(lines: list[str], section: str, model: str, api_base: str) -> None:
     start, end = _section_bounds(lines, section)
     model_id = next(
@@ -233,6 +304,15 @@ def configure_settings(path: Path, config: dict) -> None:
         lines, config.get("concurrent_requests", GRAPHRAG_CONCURRENT_REQUESTS)
     )
     _set_chunking_size(lines, config.get("chunk_size", GRAPHRAG_CHUNK_SIZE))
+    _set_workflow_setting(
+        lines, "embed_text", "batch_size", config.get("embedding_batch_size", GRAPHRAG_EMBEDDING_BATCH_SIZE)
+    )
+    _set_workflow_setting(
+        lines, "extract_graph", "max_gleanings", config.get("max_gleanings", GRAPHRAG_MAX_GLEANINGS)
+    )
+    _set_workflow_setting(
+        lines, "extract_claims", "max_gleanings", config.get("max_gleanings", GRAPHRAG_MAX_GLEANINGS)
+    )
     _set_model_settings(lines, "completion_models", config["model"], config.get("api_base", ""))
     _set_model_settings(
         lines, "embedding_models", config["embedding_model"], config.get("api_base", "")
@@ -259,6 +339,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-index", action="store_true")
     parser.add_argument("--concurrent-requests", type=int)
     parser.add_argument("--chunk-size", type=_chunk_size)
+    parser.add_argument("--category", help="category, comma-separated categories, all, or auto")
+    parser.add_argument(
+        "--category-count", "--categories", dest="category_count", type=int,
+        help="saved automatic category count",
+    )
+    parser.add_argument("--embedding-batch-size", type=int)
+    parser.add_argument("--max-gleanings", type=int)
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parent
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
@@ -271,6 +358,23 @@ def main(argv: list[str] | None = None) -> int:
         if args.chunk_size <= 0:
             parser.error("--chunk-size must be a positive integer")
         config["chunk_size"] = args.chunk_size
+    if args.category is not None:
+        config["category"] = args.category
+        if args.category.strip().casefold() != "auto" or "categories" not in config:
+            config["categories"] = list(_parse_categories(args.category))
+    if args.category_count is not None:
+        if args.category_count <= 0:
+            parser.error("--category-count must be a positive integer")
+        config["category_count"] = args.category_count
+    if args.embedding_batch_size is not None:
+        if args.embedding_batch_size <= 0:
+            parser.error("--embedding-batch-size must be a positive integer")
+        config["embedding_batch_size"] = args.embedding_batch_size
+    if args.max_gleanings is not None:
+        if args.max_gleanings < 0:
+            parser.error("--max-gleanings must be a non-negative integer")
+        config["max_gleanings"] = args.max_gleanings
+    categories = _parse_categories(config.get("categories", config.get("category", "all")))
     workspace = Path(args.workspace) if args.workspace else root / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     input_path = workspace / "input" / "wikipedia.jsonl"
@@ -280,9 +384,9 @@ def main(argv: list[str] | None = None) -> int:
         if not source.is_file():
             raise RuntimeError(f"included RAG file is missing: {source}")
         if source.name.endswith(".jsonl"):
-            articles = _normalize_jsonl(source, input_path)
+            articles = _normalize_jsonl(source, input_path, categories)
         elif source.name.endswith(".bz2"):
-            articles = convert_dump([source], input_path, manifest.get("articles", 0))
+            articles = convert_dump([source], input_path, manifest.get("articles", 0), categories)
         else:
             raise RuntimeError("included RAG file must be .jsonl or .xml.bz2")
     else:
@@ -298,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
             if not destination.exists() or destination.stat().st_size == 0:
                 _download(url, destination)
             paths.append(destination)
-        articles = convert_dump(paths, input_path, manifest.get("articles", 0))
+        articles = convert_dump(paths, input_path, manifest.get("articles", 0), categories)
 
     settings_path = workspace / "settings.yaml"
     packaged_settings = root / "settings.yaml"

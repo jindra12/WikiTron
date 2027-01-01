@@ -139,6 +139,25 @@ or terminal state, the router URL, and the next resume time. `graphrag-control.p
 this information, and `progress` includes it in the report. Supervisor messages are appended to
 `process.log`. Router snapshot failures are logged and do not stop the RAG child or the router.
 
+### Editable corpus and extraction parameters
+
+`[rag]` accepts `category`, `category_count`, `chunk_size`, `embedding_batch_size`, and
+`max_gleanings`. The defaults are `category = "auto"`, `category_count = 3`,
+`chunk_size = 262144`, `embedding_batch_size = 4`, and `max_gleanings = 0`.
+Use `category = "all"` for the complete selected dump, or a comma-separated value such as
+`category = "Medicine,Physics"` for an explicit corpus. Automatic mode asks the configured
+validator to choose categories using the lowest-rated subjects from the latest completed
+training or capability run. The selected categories are saved in `conversion.json` and the
+package manifest so rebuilding a package uses the same corpus.
+
+Category filtering reads direct `[[Category:...]]` links from article wikitext; it does not
+recursively expand subcategories. Changing the category selection, chunk size, embedding
+batch size, or gleaning count invalidates the affected conversion/index checkpoint. The
+`init-rag` command exposes these as `--category`, `--category-count`, `--chunk-size`,
+`--embedding-batch-size`, and `--max-gleanings`; `install.sh` uses the corresponding
+`--rag-*` options. The standalone package installer accepts the same GraphRAG settings and
+uses the saved category selection.
+
 ### GraphRAG progress and context windows
 
 `progress.json` reports two different levels of progress. The top-level `completed`, `total`, and

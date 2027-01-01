@@ -9,6 +9,10 @@ RAG_SIZE="small"
 RAG_ARTICLES=""
 RAG_CONCURRENT_REQUESTS=""
 RAG_CHUNK_SIZE=""
+RAG_CATEGORY=""
+RAG_CATEGORY_COUNT=""
+RAG_EMBEDDING_BATCH_SIZE=""
+RAG_MAX_GLEANINGS=""
 SKIP_RAG=0
 SKIP_INDEX=0
 SKIP_DOWNLOAD=0
@@ -31,6 +35,10 @@ Options:
   --rag-articles N               Maximum articles; 0 means all selected articles
   --rag-concurrent-requests N    GraphRAG concurrent requests (default: 2)
   --rag-chunk-size N             GraphRAG chunk tokens; K suffix accepted (default: 256K)
+  --rag-category VALUE           Category, comma-separated categories, all, or auto (default: auto)
+  --rag-category-count N         Validator-selected category count (default: 3)
+  --rag-embedding-batch-size N   GraphRAG embedding batch size (default: 4)
+  --rag-max-gleanings N          Maximum extraction gleanings; 0 disables them (default: 0)
   --skip-rag                     Install Python/GraphRAG without initializing RAG
   --skip-index                   Download and convert Wikipedia without indexing
   --skip-download                Reuse files already in the RAG workspace
@@ -68,6 +76,26 @@ while [[ $# -gt 0 ]]; do
     --rag-chunk-size)
       [[ $# -ge 2 ]] || { echo "--rag-chunk-size requires a value" >&2; exit 2; }
       RAG_CHUNK_SIZE="$2"
+      shift 2
+      ;;
+    --rag-category)
+      [[ $# -ge 2 ]] || { echo "--rag-category requires a value" >&2; exit 2; }
+      RAG_CATEGORY="$2"
+      shift 2
+      ;;
+    --rag-category-count)
+      [[ $# -ge 2 ]] || { echo "--rag-category-count requires a value" >&2; exit 2; }
+      RAG_CATEGORY_COUNT="$2"
+      shift 2
+      ;;
+    --rag-embedding-batch-size)
+      [[ $# -ge 2 ]] || { echo "--rag-embedding-batch-size requires a value" >&2; exit 2; }
+      RAG_EMBEDDING_BATCH_SIZE="$2"
+      shift 2
+      ;;
+    --rag-max-gleanings)
+      [[ $# -ge 2 ]] || { echo "--rag-max-gleanings requires a value" >&2; exit 2; }
+      RAG_MAX_GLEANINGS="$2"
       shift 2
       ;;
     --validator-url)
@@ -121,6 +149,18 @@ if [[ -n "$RAG_CONCURRENT_REQUESTS" && ! "$RAG_CONCURRENT_REQUESTS" =~ ^[1-9][0-
 fi
 if [[ -n "$RAG_CHUNK_SIZE" && ! "$RAG_CHUNK_SIZE" =~ ^[1-9][0-9]*[kK]?$ ]]; then
   echo "--rag-chunk-size must be a positive integer or K-suffixed value" >&2
+  exit 2
+fi
+if [[ -n "$RAG_CATEGORY_COUNT" && ! "$RAG_CATEGORY_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+  echo "--rag-category-count must be a positive integer" >&2
+  exit 2
+fi
+if [[ -n "$RAG_EMBEDDING_BATCH_SIZE" && ! "$RAG_EMBEDDING_BATCH_SIZE" =~ ^[1-9][0-9]*$ ]]; then
+  echo "--rag-embedding-batch-size must be a positive integer" >&2
+  exit 2
+fi
+if [[ -n "$RAG_MAX_GLEANINGS" && ! "$RAG_MAX_GLEANINGS" =~ ^[0-9]+$ ]]; then
+  echo "--rag-max-gleanings must be a non-negative integer" >&2
   exit 2
 fi
 if ! command -v pyenv >/dev/null 2>&1; then
@@ -181,6 +221,10 @@ if [[ "$SKIP_RAG" -eq 0 ]]; then
   [[ -z "$RAG_ARTICLES" ]] || args+=(--articles "$RAG_ARTICLES")
   [[ -z "$RAG_CONCURRENT_REQUESTS" ]] || args+=(--concurrent-requests "$RAG_CONCURRENT_REQUESTS")
   [[ -z "$RAG_CHUNK_SIZE" ]] || args+=(--chunk-size "$RAG_CHUNK_SIZE")
+  [[ -z "$RAG_CATEGORY" ]] || args+=(--category "$RAG_CATEGORY")
+  [[ -z "$RAG_CATEGORY_COUNT" ]] || args+=(--category-count "$RAG_CATEGORY_COUNT")
+  [[ -z "$RAG_EMBEDDING_BATCH_SIZE" ]] || args+=(--embedding-batch-size "$RAG_EMBEDDING_BATCH_SIZE")
+  [[ -z "$RAG_MAX_GLEANINGS" ]] || args+=(--max-gleanings "$RAG_MAX_GLEANINGS")
   [[ "$SKIP_INDEX" -eq 0 ]] || args+=(--skip-index)
   [[ "$SKIP_DOWNLOAD" -eq 0 ]] || args+=(--skip-download)
   config_args=()

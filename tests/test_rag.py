@@ -91,7 +91,9 @@ class RagTests(unittest.TestCase):
                 third = initialize_rag(replace(config, articles=2))
                 self.assertTrue(third["indexed"])
                 self.assertEqual(third["articles"], 2)
-                self.assertEqual(run.call_count, 3)
+                fourth = initialize_rag(replace(config, articles=2, embedding_batch_size=8))
+                self.assertTrue(fourth["indexed"])
+                self.assertEqual(run.call_count, 4)
 
     def test_graphrag_receives_validator_key(self):
         with tempfile.TemporaryDirectory() as directory, patch(

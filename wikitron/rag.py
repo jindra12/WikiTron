@@ -10,17 +10,24 @@ import shutil
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
 from .config import RagConfig
 from .env import read_env_file, write_env_value
+from .rag_categories import (
+    category_matches,
+    normalize_category,
+    parse_categories,
+    select_categories,
+)
 from .resources import run_command
 
 DUMP_ROOT = "https://dumps.wikimedia.org/enwiki/latest/"
 BUNDLE_SHARDS = {"small": 1, "medium": 2, "large": 5}
-CONVERSION_FORMAT_VERSION = 2
+CONVERSION_FORMAT_VERSION = 3
 GRAPHRAG_CONCURRENT_REQUESTS = 2
 _SHARD_NAME = re.compile(
     r"enwiki-latest-pages-articles-multistream(?P<number>\d+)\.xml-p\d+p\d+\.bz2$"
@@ -115,11 +122,45 @@ def _source_signature(paths: list[Path], urls: list[str]) -> list[dict]:
     ]
 
 
-def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) -> int:
+def resolve_categories(
+    config: RagConfig,
+    *,
+    validator_client: Any | None = None,
+    category_database: str | Path | None = None,
+    category_model: str = "tested model",
+) -> tuple[str, ...]:
+    """Resolve auto/all/explicit category settings before converting the dump."""
+
+    try:
+        if config.category.strip().casefold() in {"all", "none"}:
+            return ()
+        if config.category.strip().casefold() != "auto":
+            return parse_categories(config.category)
+        if validator_client is None:
+            # Direct offline callers can still prepare an unfiltered bundle.
+            return ()
+        database = category_database or Path(__file__).resolve().parent.parent / "data/capabilities.sqlite3"
+        return select_categories(
+            validator_client,
+            config.category_count,
+            database,
+            model_name=category_model,
+        )
+    except ValueError as exc:
+        raise RagError(f"could not select Wikipedia categories: {exc}") from exc
+
+
+def convert_dump(
+    paths: list[Path],
+    output_path: Path,
+    max_articles: int = 0,
+    categories: Sequence[str] = (),
+) -> int:
     """Convert Wikimedia page XML into GraphRAG's JSONL document format."""
 
     if not paths:
         raise RagError("no Wikipedia dump files were selected")
+    selected = tuple(normalize_category(category) for category in categories)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     partial = output_path.with_name(output_path.name + ".part")
     count = 0
@@ -137,7 +178,7 @@ def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) ->
                             None,
                         )
                         text = _child_text(revision, "text")
-                        if title and text:
+                        if title and text and category_matches(text, selected):
                             row = {"id": page_id or title, "title": title, "text": text}
                             output.write(json.dumps(row, ensure_ascii=True) + "\n")
                             count += 1
@@ -146,7 +187,7 @@ def convert_dump(paths: list[Path], output_path: Path, max_articles: int = 0) ->
                             break
                 if max_articles and count >= max_articles:
                     break
-    except (OSError, ET.ParseError, UnicodeError) as exc:
+    except (OSError, ET.ParseError, UnicodeError, ValueError) as exc:
         partial.unlink(missing_ok=True)
         raise RagError(f"could not convert Wikipedia dump: {exc}") from exc
     if not count:
@@ -226,6 +267,22 @@ def _set_chunking_size(lines: list[str], chunk_size: int) -> None:
         lines[index] = f"  size: {chunk_size}"
 
 
+def _set_workflow_setting(lines: list[str], section: str, key: str, value: int) -> None:
+    try:
+        start, end = _section_bounds(lines, section)
+    except RagError:
+        lines.extend([f"{section}:", f"  {key}: {value}"])
+        return
+    index = next(
+        (index for index in range(start + 1, end) if lines[index].startswith(f"  {key}:")),
+        None,
+    )
+    if index is None:
+        lines.insert(start + 1, f"  {key}: {value}")
+    else:
+        lines[index] = f"  {key}: {value}"
+
+
 def _set_model_settings(lines: list[str], section: str, model: str, api_base: str) -> None:
     start, end = _section_bounds(lines, section)
     model_id = next(
@@ -266,6 +323,9 @@ def configure_settings(path: Path, config: RagConfig) -> None:
     _set_input_settings(lines)
     _set_concurrent_requests(lines, config.concurrent_requests)
     _set_chunking_size(lines, config.chunk_size)
+    _set_workflow_setting(lines, "embed_text", "batch_size", config.embedding_batch_size)
+    _set_workflow_setting(lines, "extract_graph", "max_gleanings", config.max_gleanings)
+    _set_workflow_setting(lines, "extract_claims", "max_gleanings", config.max_gleanings)
     _set_model_settings(lines, "completion_models", config.model, config.api_base)
     _set_model_settings(lines, "embedding_models", config.embedding_model, config.api_base)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -299,6 +359,7 @@ def _index_marker_matches(
     signature: list[dict],
     config: RagConfig,
     articles: int,
+    categories: Sequence[str] = (),
 ) -> bool:
     if not marker.exists():
         return False
@@ -313,6 +374,11 @@ def _index_marker_matches(
         and saved.get("embedding_model") == config.embedding_model
         and saved.get("api_base") == config.api_base
         and saved.get("articles") == articles
+        and saved.get("category") == config.category
+        and saved.get("categories") == list(categories)
+        and saved.get("chunk_size") == config.chunk_size
+        and saved.get("embedding_batch_size") == config.embedding_batch_size
+        and saved.get("max_gleanings") == config.max_gleanings
     )
 
 
@@ -329,10 +395,19 @@ def initialize_rag(
     force: bool = False,
     skip_download: bool = False,
     skip_index: bool = False,
+    validator_client: Any | None = None,
+    category_database: str | Path | None = None,
+    category_model: str = "tested model",
 ) -> dict:
     """Download, convert, and index a selected Wikipedia bundle."""
 
     config.validate()
+    categories = resolve_categories(
+        config,
+        validator_client=validator_client,
+        category_database=category_database,
+        category_model=category_model,
+    )
     workspace = _workspace_path(config)
     workspace.mkdir(parents=True, exist_ok=True)
     source = _load_sources(workspace, config, force)
@@ -360,6 +435,9 @@ def initialize_rag(
         if (
             saved.get("signature") == signature
             and saved.get("max_articles") == config.articles
+            and saved.get("category") == config.category
+            and saved.get("category_count") == config.category_count
+            and saved.get("categories") == list(categories)
             and saved.get("version") == CONVERSION_FORMAT_VERSION
         ):
             articles = saved.get("articles", 0)
@@ -368,13 +446,16 @@ def initialize_rag(
     else:
         converted = True
     if converted:
-        articles = convert_dump(paths, input_path, config.articles)
+        articles = convert_dump(paths, input_path, config.articles, categories)
         conversion_marker.write_text(
             json.dumps(
                 {
                     "version": CONVERSION_FORMAT_VERSION,
                     "signature": signature,
                     "max_articles": config.articles,
+                    "category": config.category,
+                    "category_count": config.category_count,
+                    "categories": list(categories),
                     "articles": articles,
                 },
                 indent=2,
@@ -389,6 +470,8 @@ def initialize_rag(
             "downloaded": downloaded,
             "converted": converted,
             "indexed": False,
+            "category": config.category,
+            "categories": list(categories),
         }
     settings_path = workspace / "settings.yaml"
     if not settings_path.exists():
@@ -396,7 +479,7 @@ def initialize_rag(
     configure_settings(settings_path, config)
     marker = workspace / "index.json"
     output_dir = workspace / "output"
-    if not force and _index_marker_matches(marker, signature, config, articles) and output_dir.exists() and any(output_dir.iterdir()):
+    if not force and _index_marker_matches(marker, signature, config, articles, categories) and output_dir.exists() and any(output_dir.iterdir()):
         indexed = False
     else:
         _run_graphrag(workspace, config, "index")
@@ -409,6 +492,11 @@ def initialize_rag(
                     "embedding_model": config.embedding_model,
                     "api_base": config.api_base,
                     "articles": articles,
+                    "category": config.category,
+                    "categories": list(categories),
+                    "chunk_size": config.chunk_size,
+                    "embedding_batch_size": config.embedding_batch_size,
+                    "max_gleanings": config.max_gleanings,
                 },
                 indent=2,
             )
@@ -422,4 +510,6 @@ def initialize_rag(
         "downloaded": downloaded,
         "converted": converted,
         "indexed": indexed,
+        "category": config.category,
+        "categories": list(categories),
     }

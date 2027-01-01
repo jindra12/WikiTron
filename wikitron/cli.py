@@ -130,6 +130,17 @@ def build_parser() -> argparse.ArgumentParser:
     init_rag.add_argument("--size", choices=RAG_BUNDLE_SIZES)
     init_rag.add_argument("--root")
     init_rag.add_argument("--articles", type=int, help="maximum articles; 0 means all selected articles")
+    init_rag.add_argument(
+        "--category",
+        help="Wikipedia category, comma-separated categories, all, or auto (default: auto)",
+    )
+    init_rag.add_argument(
+        "--category-count",
+        "--categories",
+        dest="category_count",
+        type=int,
+        help="number of categories selected by the validator in auto mode (default: 3)",
+    )
     init_rag.add_argument("--dump-url", help="custom Wikimedia XML.bz2 URL instead of shard presets")
     init_rag.add_argument("--model")
     init_rag.add_argument("--embedding-model")
@@ -139,6 +150,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--chunk-size",
         type=_chunk_size,
         help="GraphRAG chunk tokens; accepts integers or K suffixes (default: 256k)",
+    )
+    init_rag.add_argument(
+        "--embedding-batch-size",
+        type=int,
+        help="GraphRAG embedding batch size (default: 4)",
+    )
+    init_rag.add_argument(
+        "--max-gleanings",
+        type=int,
+        help="maximum GraphRAG extraction gleanings; 0 disables them (default: 0)",
     )
     init_rag.add_argument(
         "--unobtrusive",
@@ -614,12 +635,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "size",
                     "root",
                     "articles",
+                    "category",
+                    "category_count",
                     "dump_url",
                     "model",
                     "embedding_model",
                     "method",
                     "concurrent_requests",
                     "chunk_size",
+                    "embedding_batch_size",
+                    "max_gleanings",
                     "unobtrusive",
                     "unobtrusive_router_url",
                     "unobtrusive_yield_seconds",
@@ -628,11 +653,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 if (value := getattr(args, name)) is not None
             }
+            category_model = (
+                settings.main_training.candidate
+                or settings.capabilities.candidate
+                or settings.trainee
+            ).model
             result = initialize_rag(
                 replace(rag_config, **overrides),
                 force=args.force,
                 skip_download=args.skip_download,
                 skip_index=args.skip_index,
+                validator_client=make_validator_client(settings),
+                category_database=settings.main_training.database,
+                category_model=category_model,
             )
             print(f"Wikipedia RAG workspace: {result['workspace']}")
             print(f"articles: {result['articles']}")

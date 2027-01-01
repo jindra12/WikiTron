@@ -1,0 +1,222 @@
+"""Validator-guided Wikipedia category selection and article filtering."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any, Sequence
+
+from .clients import validator_messages
+from .pipeline import extract_json_object
+
+CATEGORY_SUGGESTIONS = (
+    "Medicine",
+    "Physics",
+    "Mathematics",
+    "Computer science",
+    "History",
+    "Geography",
+    "Biology",
+    "Chemistry",
+    "Philosophy",
+    "Literature",
+    "Economics",
+    "Psychology",
+    "Engineering",
+    "Astronomy",
+    "Geology",
+    "Law",
+    "Politics",
+    "Sports",
+    "Arts",
+    "Religion",
+)
+
+_CATEGORY_LINK = re.compile(
+    r"\[\[\s*Category\s*:\s*(?P<name>[^\[\]|#]+?)(?:#[^\[\]|]*)?(?:\|[^\[\]]*)?\]\]",
+    re.IGNORECASE,
+)
+
+
+def normalize_category(value: str) -> str:
+    """Return a canonical category name without a Category: prefix."""
+
+    if not isinstance(value, str):
+        raise ValueError("Wikipedia category must be a string")
+    category = re.sub(r"^\s*Category\s*:\s*", "", value.strip(), flags=re.IGNORECASE)
+    category = re.sub(r"\s+", " ", category.replace("_", " ")).strip()
+    if not category or any(character in category for character in "[]|"):
+        raise ValueError(f"invalid Wikipedia category: {value!r}")
+    return category
+
+
+def parse_categories(value: str | Sequence[str]) -> tuple[str, ...]:
+    """Parse an explicit comma-separated category list; all/none means no filter."""
+
+    if isinstance(value, str):
+        if value.strip().casefold() in {"", "all", "none"}:
+            return ()
+        raw_categories = value.split(",")
+    else:
+        raw_categories = value
+    categories: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_categories:
+        category = normalize_category(str(raw))
+        key = category.casefold()
+        if key not in seen:
+            categories.append(category)
+            seen.add(key)
+    return tuple(categories)
+
+
+def article_categories(text: str) -> tuple[str, ...]:
+    """Read direct Category links from a Wikipedia wikitext article."""
+
+    categories: list[str] = []
+    seen: set[str] = set()
+    for match in _CATEGORY_LINK.finditer(text):
+        category = normalize_category(match.group("name"))
+        key = category.casefold()
+        if key not in seen:
+            categories.append(category)
+            seen.add(key)
+    return tuple(categories)
+
+
+def category_matches(text: str, categories: Sequence[str]) -> bool:
+    """Return whether an article belongs to at least one selected category."""
+
+    if not categories:
+        return True
+    selected = {normalize_category(category).casefold() for category in categories}
+    return any(category.casefold() in selected for category in article_categories(text))
+
+
+def _resolve_database(path: str | Path) -> Path:
+    database = Path(path)
+    if database.is_absolute():
+        return database
+    return Path(__file__).resolve().parent.parent / database
+
+
+def load_weak_areas(database_path: str | Path, limit: int = 20) -> list[str]:
+    """Load lowest-rated subject/ability names from the latest completed run."""
+
+    if limit <= 0:
+        raise ValueError("weak-area limit must be positive")
+    database = _resolve_database(database_path)
+    if not database.exists():
+        return []
+    connection = sqlite3.connect(database)
+    try:
+        tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        if {"main_training_runs", "main_training_results"}.issubset(tables):
+            run = connection.execute(
+                """
+                SELECT r.id FROM main_training_runs r
+                WHERE r.status = 'completed'
+                  AND EXISTS (SELECT 1 FROM main_training_results x WHERE x.run_id = r.id)
+                ORDER BY r.id DESC LIMIT 1
+                """
+            ).fetchone()
+            if run is not None:
+                rows = connection.execute(
+                    """
+                    SELECT category FROM main_training_results
+                    WHERE run_id = ?
+                    GROUP BY category
+                    ORDER BY AVG(baseline_rating), category
+                    LIMIT ?
+                    """,
+                    (run[0], limit),
+                ).fetchall()
+                return [str(row[0]) for row in rows]
+        if {"capability_runs", "capability_results"}.issubset(tables):
+            run = connection.execute(
+                """
+                SELECT r.id FROM capability_runs r
+                WHERE r.status = 'completed'
+                  AND EXISTS (SELECT 1 FROM capability_results x WHERE x.run_id = r.id)
+                ORDER BY r.id DESC LIMIT 1
+                """
+            ).fetchone()
+            if run is not None:
+                rows = connection.execute(
+                    """
+                    SELECT ability FROM capability_results
+                    WHERE run_id = ?
+                    GROUP BY ability
+                    ORDER BY AVG(baseline_rating), ability
+                    LIMIT ?
+                    """,
+                    (run[0], limit),
+                ).fetchall()
+                return [str(row[0]) for row in rows]
+    except sqlite3.Error as exc:
+        raise ValueError(f"could not read weak areas from {database}: {exc}") from exc
+    finally:
+        connection.close()
+    return []
+
+
+def build_category_selection_prompt(
+    count: int,
+    weak_areas: Sequence[str],
+    *,
+    model_name: str = "tested model",
+) -> str:
+    """Ask the validator to map saved weaknesses to Wikipedia categories."""
+
+    if count <= 0:
+        raise ValueError("category count must be positive")
+    weak_text = ", ".join(weak_areas) if weak_areas else "No saved ratings; use general difficulty."
+    suggestions = ", ".join(CATEGORY_SUGGESTIONS)
+    return (
+        f"You are the WikiTron validator. Select exactly {count} English Wikipedia categories "
+        f"for {model_name}. The model's weakest saved areas, lowest rated first, are: {weak_text}. "
+        "Choose categories that would most improve its weakest answers. Suggested categories are: "
+        f"{suggestions}. You may choose another valid English Wikipedia category when appropriate. "
+        "Return only a JSON object with a 'categories' list containing exactly the requested "
+        "number of unique, non-empty category names. Do not include the 'Category:' prefix.\n"
+    )
+
+
+def parse_category_selection(text: str, expected_count: int) -> tuple[str, ...]:
+    """Validate the validator's category-selection JSON response."""
+
+    value = extract_json_object(text)
+    raw_categories = value.get("categories")
+    if not isinstance(raw_categories, list) or len(raw_categories) != expected_count:
+        raise ValueError(f"validator must return exactly {expected_count} categories")
+    categories = parse_categories(raw_categories)
+    if len(categories) != expected_count:
+        raise ValueError("validator returned duplicate categories")
+    return categories
+
+
+def select_categories(
+    client: Any,
+    count: int,
+    database_path: str | Path,
+    *,
+    model_name: str = "tested model",
+    weak_areas: Sequence[str] | None = None,
+) -> tuple[str, ...]:
+    """Ask the validator to choose categories using saved model weaknesses."""
+
+    if count <= 0:
+        raise ValueError("category count must be positive")
+    if client is None:
+        raise ValueError("automatic category selection requires a validator client")
+    areas = list(weak_areas) if weak_areas is not None else load_weak_areas(database_path)
+    response = client.complete(
+        validator_messages(build_category_selection_prompt(count, areas, model_name=model_name)),
+        max_tokens=None,
+        temperature=0.0,
+    )
+    return parse_category_selection(response, count)
