@@ -146,7 +146,7 @@ this information, and `progress` includes it in the report. Supervisor messages 
 The defaults are `category = "auto"`, `category_count = 3`, `rag_time_budget_hours = 24`,
 `chunk_size = 262144`, `chunk_overlap = 100`, `chunk_encoding_model = "o200k_base"`,
 `embedding_batch_size = 4`, and `max_gleanings = 0`. Use `category = "all"` for the complete
-selected dump, or a comma-separated value such as `category = "Medicine,Physics"` for an
+selected dump, or a comma-separated value such as `category = "Test Category A,Test Category B"` for an
 explicit corpus. Automatic mode asks the configured validator to choose categories using the
 lowest-rated subjects from the latest completed training or capability run. The validator
 also receives the RAG-only time budget and current indexing settings, and returns categories
@@ -386,7 +386,7 @@ Run the rating workflow with:
 
 ```bash
 pyenv exec python -m wikitron capabilities \
-  --capabilities "agentic coding, cybersecurity, mathematics and STEM" \
+  --capabilities "test-capability-a, test-capability-b, test-capability-c" \
   --count 64
 ```
 

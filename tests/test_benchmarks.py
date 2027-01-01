@@ -88,17 +88,17 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_category_selection_filters_aa_topics(self):
         questions = [
-            {"question_id": "1", "question": "q1", "answer": "a1", "domain": "Biology", "subtopic": "Cells"},
-            {"question_id": "2", "question": "q2", "answer": "a2", "domain": "Physics", "subtopic": "Mechanics"},
+            {"question_id": "1", "question": "q1", "answer": "a1", "domain": "Test Domain", "subtopic": "Test Subtopic"},
+            {"question_id": "2", "question": "q2", "answer": "a2", "domain": "Test Domain B", "subtopic": "Test Subtopic B"},
         ]
-        validator = FakeClient([json.dumps({"topics": [{"domain": "Biology", "subtopic": "Cells"}]})])
+        validator = FakeClient([json.dumps({"topics": [{"domain": "Test Domain", "subtopic": "Test Subtopic"}]})])
         selected, metadata = select_aa_benchmark_questions(
-            questions, ("Medicine",), validator, source="local.csv"
+            questions, ("Test Category A",), validator, source="local.csv"
         )
         self.assertEqual([item["question_id"] for item in selected], ["1"])
-        self.assertEqual(metadata["categories"], ["Medicine"])
-        self.assertEqual(metadata["topics"][0]["domain"], "Biology")
-        self.assertIn("Medicine", validator.calls[0][0][-1]["content"])
+        self.assertEqual(metadata["categories"], ["Test Category A"])
+        self.assertEqual(metadata["topics"][0]["domain"], "Test Domain")
+        self.assertIn("Test Category A", validator.calls[0][0][-1]["content"])
 
     def test_external_aa_command_receives_model_parameters(self):
         with tempfile.TemporaryDirectory() as directory:

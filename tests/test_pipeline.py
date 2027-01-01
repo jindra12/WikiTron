@@ -69,10 +69,10 @@ class PipelineTests(unittest.TestCase):
         ensure_disjoint(datasets)
 
     def test_evaluate_dataset(self):
-        examples = [chat_example("question", "answer", category="math")]
+        examples = [chat_example("question", "answer", category="test-category-a")]
         results = evaluate_dataset(FakeVerifier(), examples, FakeRetriever())
         self.assertTrue(results[0]["rag_used"])
-        self.assertEqual(results[0]["category"], "math")
+        self.assertEqual(results[0]["category"], "test-category-a")
         results = evaluate_dataset(FakeVerifier(), examples)
         self.assertFalse(results[0]["rag_used"])
 

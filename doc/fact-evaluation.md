@@ -19,8 +19,8 @@ Each claim receives a compact record:
 Example:
 
 ```text
-CLAIM: WWII started in 1939.
-TOOL_VERIFY: retrieve the World War II article.
+CLAIM: Example claim.
+TOOL_VERIFY: retrieve the relevant article.
 EVAL: supported, with source and scope.
 ```
 
@@ -34,9 +34,9 @@ These routes can be combined. GraphRAG Zero can be the retrieval layer inside th
 |---|---|---|
 | `AGENTS.md` policy | No extra model; no generation latency; easy to version | Policy alone cannot verify facts; the model can still rationalize |
 | LoRA fine-tuning | Teaches consistent claim/verdict formatting; no second model at inference | Needs labeled examples; does not add factual knowledge; may still hallucinate |
-| RAG + deterministic tools | Fast; grounded in external evidence; exact checks; cacheable | Requires corpus and index engineering; retrieval and chunking errors are possible |
+| RAG + deterministic tools | Fast; grounded in external evidence; exact checks; cacheable | Requires corpus and index setup; retrieval and chunking errors are possible |
 | Separate verifier model | Independent semantic check | Adds generation latency and cost; can share the generator's biases |
-| GraphRAG Zero | Better associations and multi-hop retrieval; fits WikiTron | More indexing, storage, and engineering; graph quality depends on the corpus |
+| GraphRAG Zero | Better associations and multi-hop retrieval; fits WikiTron | More indexing, storage, and pipeline work; graph quality depends on the corpus |
 
 ### RAG + deterministic tools
 

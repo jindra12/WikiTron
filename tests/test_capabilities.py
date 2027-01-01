@@ -45,16 +45,16 @@ class ValidatorClient:
 
 class CapabilityTests(unittest.TestCase):
     def test_generation_prompt_and_parsing(self):
-        prompt = build_generation_prompt("coding", 2, offset=1, previous_prompts=["old"])
-        self.assertIn("coding", prompt)
+        prompt = build_generation_prompt("test-capability-a", 2, offset=1, previous_prompts=["old"])
+        self.assertIn("test-capability-a", prompt)
         self.assertIn("exactly 2", prompt)
         self.assertIn("old", prompt)
         examples = parse_generated_examples(
             json.dumps(
                 {
                     "examples": [
-                        {"prompt": "p1", "answer": "a1", "ability": "coding"},
-                        {"prompt": "p2", "answer": "a2", "ability": "math"},
+                        {"prompt": "p1", "answer": "a1", "ability": "test-capability-a"},
+                        {"prompt": "p2", "answer": "a2", "ability": "test-capability-b"},
                     ]
                 }
             ),
@@ -82,17 +82,17 @@ class CapabilityTests(unittest.TestCase):
             json.dumps(
                 {
                     "examples": [
-                        {"prompt": "p1", "answer": "a1", "ability": "coding"},
-                        {"prompt": "p2", "answer": "a2", "ability": "coding"},
+                        {"prompt": "p1", "answer": "a1", "ability": "test-capability-a"},
+                        {"prompt": "p2", "answer": "a2", "ability": "test-capability-a"},
                     ]
                 }
             ),
             json.dumps(
-                {"examples": [{"prompt": "p3", "answer": "a3", "ability": "math"}]}
+                {"examples": [{"prompt": "p3", "answer": "a3", "ability": "test-capability-b"}]}
             ),
         ]
         client = GenerationClient(responses)
-        config = CapabilityConfig(count=3, batch_size=2, capabilities="coding")
+        config = CapabilityConfig(count=3, batch_size=2, capabilities="test-capability-a")
         progress = []
         examples = generate_examples(
             client,
@@ -111,7 +111,7 @@ class CapabilityTests(unittest.TestCase):
         duplicate = GenerationClient(
             [
                 json.dumps(
-                    {"examples": [{"prompt": "same", "answer": "a", "ability": "coding"}]}
+                    {"examples": [{"prompt": "same", "answer": "a", "ability": "test-capability-a"}]}
                 )
                 for _ in range(2)
             ]
@@ -119,12 +119,12 @@ class CapabilityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             generate_examples(
                 duplicate,
-                CapabilityConfig(count=2, batch_size=1, capabilities="coding"),
+                CapabilityConfig(count=2, batch_size=1, capabilities="test-capability-a"),
             )
 
     def test_generation_retries_until_exact_batch_size(self):
         too_many = [
-            {"prompt": f"p{index}", "answer": f"a{index}", "ability": "coding"}
+            {"prompt": f"p{index}", "answer": f"a{index}", "ability": "test-capability-a"}
             for index in range(3)
         ]
         client = GenerationClient(
@@ -135,7 +135,7 @@ class CapabilityTests(unittest.TestCase):
         )
         examples = generate_examples(
             client,
-            CapabilityConfig(count=2, batch_size=2, capabilities="coding"),
+            CapabilityConfig(count=2, batch_size=2, capabilities="test-capability-a"),
         )
         self.assertEqual(len(examples), 2)
         self.assertEqual(len(client.calls), 2)
@@ -144,15 +144,15 @@ class CapabilityTests(unittest.TestCase):
 
     def test_workflow_persists_run_and_results(self):
         examples = [
-            {"prompt": "p1", "answer": "a1", "ability": "coding"},
-            {"prompt": "p2", "answer": "a2", "ability": "math"},
+            {"prompt": "p1", "answer": "a1", "ability": "test-capability-a"},
+            {"prompt": "p2", "answer": "a2", "ability": "test-capability-b"},
         ]
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "results.sqlite3"
             config = CapabilityConfig(
                 count=2,
                 batch_size=2,
-                capabilities="coding and math",
+                capabilities="test-capability-a and test-capability-b",
                 database=str(database),
             )
             verdicts = [
@@ -200,7 +200,7 @@ class CapabilityTests(unittest.TestCase):
             )
 
     def test_failed_workflow_marks_run_failed(self):
-        example = [{"prompt": "p", "answer": "a", "ability": "coding"}]
+        example = [{"prompt": "p", "answer": "a", "ability": "test-capability-a"}]
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "results.sqlite3"
             config = CapabilityConfig(count=1, database=str(database))
@@ -216,7 +216,7 @@ class CapabilityTests(unittest.TestCase):
             self.assertEqual(status, "failed")
 
     def test_rating_gate_rejects_lower_candidate(self):
-        example = [{"prompt": "p", "answer": "a", "ability": "coding"}]
+        example = [{"prompt": "p", "answer": "a", "ability": "test-capability-a"}]
         verdict = {
             "baseline": {"rating": 65, "reason": "original"},
             "candidate": {"rating": 60, "reason": "regression"},
@@ -238,8 +238,8 @@ class CapabilityTests(unittest.TestCase):
 
     def test_paused_regression_resumes_same_run(self):
         examples = [
-            {"prompt": "p1", "answer": "a1", "ability": "coding"},
-            {"prompt": "p2", "answer": "a2", "ability": "math"},
+            {"prompt": "p1", "answer": "a1", "ability": "test-capability-a"},
+            {"prompt": "p2", "answer": "a2", "ability": "test-capability-b"},
         ]
         first_verdict = {
             "baseline": {"rating": 65, "reason": "ok"},

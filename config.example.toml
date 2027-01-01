@@ -7,14 +7,14 @@ verifier_command = ""
 base_prompt_set_size = 64
 training_set_size = 4096
 final_validation_set_size = 512
-topics = ["agentic coding", "cybersecurity/terminal work", "math/STEM"]
+topics = ["topic-a", "topic-b", "topic-c"]
 adaptive = true
 
 [capabilities]
 # Validator-generated regression suite; results are stored in repo-local SQLite.
 count = 64
 database = "data/capabilities.sqlite3"
-capabilities = "agentic coding, cybersecurity/terminal work, mathematics and STEM"
+capabilities = "topic-a, topic-b, topic-c"
 batch_size = 8
 # Optional model overrides; by default both models use [trainee].
 # [capabilities.baseline]
@@ -85,7 +85,7 @@ articles = 0
 # RAG-only corpus planning budget in hours; 0 disables budgeted planning.
 rag_time_budget_hours = 24
 # "auto" asks the validator for the weakest categories; use "all" for every article
-# or a comma-separated list such as "Medicine,Physics" for an explicit corpus.
+# or a comma-separated list such as "Test Category A,Test Category B" for an explicit corpus.
 category = "auto"
 category_count = 3
 dump_url = ""

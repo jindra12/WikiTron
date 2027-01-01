@@ -41,13 +41,13 @@ class CapabilitySetupTests(unittest.TestCase):
             self.assertIn("[verifier]", first_config)
             with CapabilityStore(database) as store:
                 run_id = store.start_run(
-                    capabilities="coding",
+                    capabilities="test-capability-a",
                     baseline_model="original",
                     candidate_model="trained",
                     validator_model="validator",
                     total=1,
                 )
-                example = {"prompt": "p", "answer": "a", "ability": "coding"}
+                example = {"prompt": "p", "answer": "a", "ability": "test-capability-a"}
                 verdict = {
                     "baseline": {"rating": 65, "reason": "ok"},
                     "candidate": {"rating": 61, "reason": "ok"},

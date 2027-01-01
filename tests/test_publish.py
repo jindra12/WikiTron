@@ -17,10 +17,10 @@ class PublishTests(unittest.TestCase):
     def _database(self, path: Path, agents_policy: str = "") -> int:
         with CapabilityStore(path) as store:
             regression_id = store.start_run(
-                capabilities="coding", baseline_model="base", candidate_model="candidate",
+                capabilities="test-capability-a", baseline_model="base", candidate_model="candidate",
                 validator_model="validator", total=1,
             )
-            example = {"prompt": "test prompt", "answer": "reference", "ability": "coding"}
+            example = {"prompt": "test prompt", "answer": "reference", "ability": "test-capability-a"}
             verdict = {
                 "baseline": {"rating": 60, "reason": "base"},
                 "candidate": {"rating": 80, "reason": "candidate"},
@@ -34,9 +34,9 @@ class PublishTests(unittest.TestCase):
             run_id = store.start_run(
                 question_count=1, baseline_model="base", candidate_model="base",
                 validator_model="validator", agents_policy=agents_policy,
-                categories=("history",),
+                categories=("test-category",),
             )
-            item = {"prompt": "question", "answer": "reference", "category": "history"}
+            item = {"prompt": "question", "answer": "reference", "category": "test-category"}
             store.add_baseline_result(
                 run_id, 0, item, "base answer",
                 {"rating": 60, "correct": True, "reason": "base", "sources": ["source"]},
@@ -106,11 +106,11 @@ class PublishTests(unittest.TestCase):
             adapter.write_bytes(b"adapter")
             workspace = self._workspace(root)
             conversion = json.loads((workspace / "conversion.json").read_text())
-            conversion["categories"] = ["Medicine", "Physics"]
+            conversion["categories"] = ["Test Category A", "Test Category B"]
             (workspace / "conversion.json").write_text(json.dumps(conversion), encoding="utf-8")
             (workspace / "input").mkdir()
             (workspace / "input" / "wikipedia.jsonl").write_text(
-                '{"id":"1","title":"Alpha","text":"fact [[Category:Medicine]]"}\n', encoding="utf-8"
+                '{"id":"1","title":"Alpha","text":"fact [[Category:Test Category A]]"}\n', encoding="utf-8"
             )
             benchmarks = root / "benchmarks"
             benchmarks.mkdir()
@@ -163,14 +163,14 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(manifest["sources"]["urls"], ["https://example.test/wikipedia.xml.bz2"])
             self.assertNotIn("secret", (package / "rag/settings.yaml").read_text())
             categories = json.loads((package / "categories.json").read_text())
-            self.assertEqual(categories["training_categories"], ["history"])
+            self.assertEqual(categories["training_categories"], ["test-category"])
             rag_package = Path(result["rag_package_dir"])
             self.assertTrue((rag_package / "input/wikipedia.jsonl").is_file())
             self.assertTrue((rag_package / "requirements.txt").is_file())
-            self.assertIn("Medicine", (rag_package / "README.md").read_text())
+            self.assertIn("Test Category A", (rag_package / "README.md").read_text())
             rag_categories = json.loads((rag_package / "categories.json").read_text())
-            self.assertEqual(rag_categories["training_categories"], ["history"])
-            self.assertEqual(rag_categories["rag_categories"], ["Medicine", "Physics"])
+            self.assertEqual(rag_categories["training_categories"], ["test-category"])
+            self.assertEqual(rag_categories["rag_categories"], ["Test Category A", "Test Category B"])
             rag_manifest = json.loads((rag_package / "manifest.json").read_text())
             self.assertEqual(rag_manifest["included_file"], "input/wikipedia.jsonl")
             rebuilt = root / "rag-rebuilt"

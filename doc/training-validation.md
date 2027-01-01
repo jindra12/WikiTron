@@ -6,7 +6,7 @@ Keep three disjoint sets:
 
 | Set | Purpose | Size |
 | --- | --- | --- |
-| Regression (base prompts) | Configurable base prompts and answers for agentic coding, cybersecurity/terminal work, and math/STEM; a quick before/after gate | `BASE_PROMPT_SET_SIZE` (default: 64) |
+| Regression (base prompts) | Configurable base prompts and answers for the configured capabilities; a quick before/after gate | `BASE_PROMPT_SET_SIZE` (default: 64) |
 | Training | LoRA examples, including AGENTS-guided RAG traces | `TRAINING_SET_SIZE` (default: 4096) |
 | Final validation | Held-out examples for the final base-versus-LoRA comparison | `FINAL_VALIDATION_SET_SIZE` (default: 512) |
 
@@ -47,7 +47,7 @@ The AGENTS policy and grading should cover:
 - unsupported or contradicted claims;
 - a concise claim → query → evidence → verdict reasoning trace for CoT training.
 
-RAG is required for externally verifiable factual claims. Math and code can use deterministic tools where appropriate.
+RAG is required for externally verifiable factual claims. Deterministic tools can be used where appropriate.
 
 ## Final validation
 

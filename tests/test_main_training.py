@@ -44,8 +44,8 @@ class FakeValidator(FakeClient):
         return json.dumps(
             {
                 "examples": [
-                    {"prompt": "question one", "answer": "reference one", "category": "history"},
-                    {"prompt": "question two", "answer": "reference two", "category": "medicine"},
+                    {"prompt": "question one", "answer": "reference one", "category": "test-category"},
+                    {"prompt": "question two", "answer": "reference two", "category": "test-category-a"},
                 ]
             }
         )
@@ -75,11 +75,11 @@ class MainTrainingTests(unittest.TestCase):
         self.assertEqual(MainTrainingConfig().regression_std_dev, 2.0)
         examples = parse_question_batch(
             json.dumps(
-                {"examples": [{"prompt": "p", "answer": "a", "category": "history"}]}
+                {"examples": [{"prompt": "p", "answer": "a", "category": "test-category"}]}
             ),
             1,
         )
-        self.assertEqual(examples[0]["category"], "history")
+        self.assertEqual(examples[0]["category"], "test-category")
         with self.assertRaises(ValueError):
             parse_question_batch('{"examples": []}', 1)
         parsed = parse_grade_verdict(
@@ -91,20 +91,20 @@ class MainTrainingTests(unittest.TestCase):
 
     def test_question_categories_are_validated_and_canonicalized(self):
         prompt = build_question_generation_prompt(
-            1, 0, weak_areas=("history",), categories=("Medicine", "Physics")
+            1, 0, weak_areas=("test-category",), categories=("Test Category A", "Test Category B")
         )
         self.assertIn("Use only these Wikipedia categories", prompt)
         examples = parse_question_batch(
-            json.dumps({"examples": [{"prompt": "p", "answer": "a", "category": "Category:medicine"}]}),
+            json.dumps({"examples": [{"prompt": "p", "answer": "a", "category": "Category:test category a"}]}),
             1,
-            categories=("Medicine", "Physics"),
+            categories=("Test Category A", "Test Category B"),
         )
-        self.assertEqual(examples[0]["category"], "Medicine")
+        self.assertEqual(examples[0]["category"], "Test Category A")
         with self.assertRaisesRegex(ValueError, "not one of"):
             parse_question_batch(
-                json.dumps({"examples": [{"prompt": "p", "answer": "a", "category": "History"}]}),
+                json.dumps({"examples": [{"prompt": "p", "answer": "a", "category": "Test Category"}]}),
                 1,
-                categories=("Medicine", "Physics"),
+                categories=("Test Category A", "Test Category B"),
             )
 
     def test_question_generation_requires_weak_areas(self):
@@ -150,7 +150,7 @@ class MainTrainingTests(unittest.TestCase):
         )
         result = grade_answer(
             validator,
-            {"prompt": "question", "answer": "reference", "category": "history"},
+            {"prompt": "question", "answer": "reference", "category": "test-category"},
             "answer",
             run="baseline",
         )
@@ -167,12 +167,12 @@ class MainTrainingTests(unittest.TestCase):
             with MainTrainingStore(database) as store:
                 run_id = store.start_run(
                     question_count=1, baseline_model="base", candidate_model="candidate",
-                    validator_model="validator", categories=("Medicine", "Physics"),
+                    validator_model="validator", categories=("Test Category A", "Test Category B"),
                 )
                 self.assertEqual(
-                    json.loads(store.get_run(run_id)["categories"]), ["Medicine", "Physics"]
+                    json.loads(store.get_run(run_id)["categories"]), ["Test Category A", "Test Category B"]
                 )
-            self.assertEqual(load_run_categories(database, run_id), ("Medicine", "Physics"))
+            self.assertEqual(load_run_categories(database, run_id), ("Test Category A", "Test Category B"))
 
     def test_http_retriever_prepares_budgeted_rag(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -238,7 +238,7 @@ class MainTrainingTests(unittest.TestCase):
                     capability_config=CapabilityConfig(count=1, database=str(database)),
                     training_config=training_config,
                     agents_policy="Doubt everything",
-                    initial_weak_areas=("history",),
+                    initial_weak_areas=("test-category",),
                     stage_callback=lambda stage, status, details: progress.append((stage, status, details)),
                 )
             self.assertTrue(result["passed"])
@@ -306,7 +306,7 @@ class MainTrainingTests(unittest.TestCase):
             ) as train_run:
                 with patch(
                     "wikitron.main_training.parse_question_batch",
-                    return_value=[{"prompt": "p", "answer": "a", "category": "history"}],
+                    return_value=[{"prompt": "p", "answer": "a", "category": "test-category"}],
                 ):
                     result = run_main_training(
                         FakeClient("baseline", "base"),
@@ -316,7 +316,7 @@ class MainTrainingTests(unittest.TestCase):
                         config,
                         training_config=training_config,
                         agents_policy="Doubt everything",
-                        initial_weak_areas=("history",),
+                        initial_weak_areas=("test-category",),
                     )
             self.assertFalse(result["passed"])
             self.assertIsNone(result["regression"])
@@ -335,7 +335,7 @@ class MainTrainingTests(unittest.TestCase):
                 question_count=1, batch_size=1, database=str(database),
                 output_dir=str(root / "output"),
             )
-            item = {"prompt": "p", "answer": "a", "category": "history"}
+            item = {"prompt": "p", "answer": "a", "category": "test-category"}
             with patch("wikitron.main_training.complete_batch", return_value=[item]), patch(
                 "wikitron.main_training.grade_answer", return_value=verdict(60)
             ), patch("wikitron.main_training.time.time", side_effect=[0, 0, 0, 100]):
@@ -343,7 +343,7 @@ class MainTrainingTests(unittest.TestCase):
                     FakeClient("baseline", "base"), FakeClient("candidate", "candidate"),
                     FakeValidator(), FakeRetriever(), config,
                     agents_policy="Doubt everything", deadline=100,
-                    initial_weak_areas=("history",),
+                    initial_weak_areas=("test-category",),
                 )
             self.assertTrue(paused["paused"])
             self.assertEqual(paused["stage"], "answer")
@@ -382,7 +382,7 @@ class MainTrainingTests(unittest.TestCase):
                 model_path=str(model), trainer_path=str(trainer),
                 output_prefix=str(root / "adapter"),
             )
-            item = {"prompt": "p", "answer": "a", "category": "history"}
+            item = {"prompt": "p", "answer": "a", "category": "test-category"}
             with patch("wikitron.main_training.complete_batch", return_value=[item]), patch(
                 "wikitron.main_training.grade_answer", side_effect=[verdict(60), verdict(90)]
             ), patch("wikitron.main_training.train", return_value=Path("adapter")), patch(
@@ -393,7 +393,7 @@ class MainTrainingTests(unittest.TestCase):
                     FakeClient("baseline", "base"), FakeClient("candidate", "candidate", rag_answer="rag"),
                     FakeValidator(), FakeRetriever(), config,
                     training_config=training_config, agents_policy="Doubt everything",
-                    initial_weak_areas=("history",),
+                    initial_weak_areas=("test-category",),
                 )
             self.assertEqual(paused["stage"], "regression")
             with patch("wikitron.main_training.train") as train_run, patch(

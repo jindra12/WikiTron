@@ -11,29 +11,6 @@ from typing import Any, Sequence
 from .clients import validator_messages
 from .pipeline import extract_json_object
 
-CATEGORY_SUGGESTIONS = (
-    "Medicine",
-    "Physics",
-    "Mathematics",
-    "Computer science",
-    "History",
-    "Geography",
-    "Biology",
-    "Chemistry",
-    "Philosophy",
-    "Literature",
-    "Economics",
-    "Psychology",
-    "Engineering",
-    "Astronomy",
-    "Geology",
-    "Law",
-    "Politics",
-    "Sports",
-    "Arts",
-    "Religion",
-)
-
 _CATEGORY_LINK = re.compile(
     r"\[\[\s*Category\s*:\s*(?P<name>[^\[\]|#]+?)(?:#[^\[\]|]*)?(?:\|[^\[\]]*)?\]\]",
     re.IGNORECASE,
@@ -180,7 +157,6 @@ def build_category_selection_prompt(
     if not weak_areas:
         raise ValueError("weak areas are required for category selection")
     weak_text = ", ".join(weak_areas)
-    suggestions = ", ".join(CATEGORY_SUGGESTIONS)
     if time_budget_hours is None and rag_config is not None:
         time_budget_hours = getattr(rag_config, "rag_time_budget_hours", None)
     budget_text = ""
@@ -205,8 +181,9 @@ def build_category_selection_prompt(
     return (
         f"You are the WikiTron validator. Select exactly {count} English Wikipedia categories "
         f"for {model_name}. The model's weakest saved areas, lowest rated first, are: {weak_text}. "
-        "Choose categories that would most improve its weakest answers. Suggested categories are: "
-        f"{suggestions}. You may choose another valid English Wikipedia category when appropriate."
+        "Choose categories that would most improve its weakest answers. "
+        "Select any valid English Wikipedia categories appropriate to those areas; "
+        "do not restrict the selection to a predefined list. "
         + budget_text
         + settings_text
         + " Return only a JSON object with a 'categories' list containing exactly the requested "

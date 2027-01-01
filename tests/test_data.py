@@ -14,9 +14,9 @@ from wikitron.data import (
 
 class DataTests(unittest.TestCase):
     def test_chat_example_and_validation(self):
-        example = chat_example("question", "answer", category="math", source="training", policy="policy")
+        example = chat_example("question", "answer", category="test-category-a", source="training", policy="policy")
         self.assertEqual(example["messages"][0]["role"], "system")
-        self.assertEqual(example["category"], "math")
+        self.assertEqual(example["category"], "test-category-a")
         validate_example(example)
         validate_example({"text": "plain"})
         for invalid in (

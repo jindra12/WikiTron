@@ -56,7 +56,7 @@ def build_question_generation_prompt(
             + ". Each example's 'category' field must be exactly one of those category names."
         )
     else:
-        category_instruction = "Use a short subject category such as medicine, history, or geography."
+        category_instruction = "Use a short subject category for each example."
     return (
         f"You are the WikiTron validator. Research reliable "
         f"sources before writing reference answers. Identify what {model_name} is likely "

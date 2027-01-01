@@ -83,11 +83,7 @@ class DatasetConfig:
     base_prompt_set_size: int = 64
     training_set_size: int = 4096
     final_validation_set_size: int = 512
-    topics: tuple[str, ...] = (
-        "agentic coding",
-        "cybersecurity/terminal work",
-        "math/STEM",
-    )
+    topics: tuple[str, ...] = ("topic-a", "topic-b", "topic-c")
     adaptive: bool = True
 
     def validate(self) -> None:
@@ -115,7 +111,7 @@ class DatasetConfig:
 class CapabilityConfig:
     count: int = 64
     database: str = "data/capabilities.sqlite3"
-    capabilities: str = "agentic coding, cybersecurity/terminal work, mathematics and STEM"
+    capabilities: str = "topic-a, topic-b, topic-c"
     batch_size: int = 8
     baseline: ClientConfig | None = None
     candidate: ClientConfig | None = None

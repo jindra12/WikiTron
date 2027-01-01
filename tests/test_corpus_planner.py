@@ -12,11 +12,11 @@ from wikitron.rag import initialize_rag
 
 
 XML = """<mediawiki>
-  <page><title>Alpha</title><id>1</id><ns>0</ns><revision><text>Alpha [[Category:Medicine]] [[Category:History]].</text></revision></page>
-  <page><title>Beta</title><id>2</id><ns>0</ns><revision><text>Beta [[Category:Medicine]].</text></revision></page>
-  <page><title>Gamma</title><id>3</id><ns>0</ns><revision><text>Gamma [[Category:Geography]].</text></revision></page>
-  <page><title>Category:Medicine</title><id>4</id><ns>14</ns><revision><text>Category page [[Category:Medicine]].</text></revision></page>
-  <page><title>Alpha duplicate</title><id>1</id><ns>0</ns><revision><text>Duplicate [[Category:Medicine]].</text></revision></page>
+  <page><title>Alpha</title><id>1</id><ns>0</ns><revision><text>Alpha [[Category:Test Category C]] [[Category:Test Category A]].</text></revision></page>
+  <page><title>Beta</title><id>2</id><ns>0</ns><revision><text>Beta [[Category:Test Category C]].</text></revision></page>
+  <page><title>Gamma</title><id>3</id><ns>0</ns><revision><text>Gamma [[Category:Test Category B]].</text></revision></page>
+  <page><title>Category:Test Category C</title><id>4</id><ns>14</ns><revision><text>Category page [[Category:Test Category C]].</text></revision></page>
+  <page><title>Alpha duplicate</title><id>1</id><ns>0</ns><revision><text>Duplicate [[Category:Test Category C]].</text></revision></page>
 </mediawiki>
 """
 
@@ -55,7 +55,7 @@ class CorpusPlannerTests(unittest.TestCase):
             plan = plan_corpus(
                 [dump],
                 config=config,
-                categories=("Medicine", "History"),
+                categories=("Test Category C", "Test Category A"),
                 output_path=Path(directory) / "plan.json",
                 cost_model=model,
                 tokenizer=WhitespaceTokenizer(),
@@ -83,7 +83,7 @@ class CorpusPlannerTests(unittest.TestCase):
             config = RagConfig(
                 root=str(root / "rag"),
                 dump_url=dump.as_uri(),
-                category="Medicine,History",
+                category="Test Category C,Test Category A",
                 chunk_size=10,
                 chunk_overlap=2,
                 rag_time_budget_hours=1 / 3600,
@@ -126,9 +126,9 @@ class CorpusPlannerTests(unittest.TestCase):
             downloads.mkdir(parents=True)
             source = downloads / "wikipedia.jsonl"
             rows = [
-                {"id": "1", "title": "Alpha", "text": "Alpha [[Category:Medicine]]", "ns": 0},
-                {"id": "2", "title": "Beta", "text": "Beta [[Category:History]]", "ns": 0},
-                {"id": "1", "title": "Duplicate", "text": "Duplicate [[Category:Medicine]]", "ns": 0},
+                {"id": "1", "title": "Alpha", "text": "Alpha [[Category:Test Category C]]", "ns": 0},
+                {"id": "2", "title": "Beta", "text": "Beta [[Category:Test Category A]]", "ns": 0},
+                {"id": "1", "title": "Duplicate", "text": "Duplicate [[Category:Test Category C]]", "ns": 0},
             ]
             source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
             (workspace / "cost_profile.json").write_text(json.dumps({
@@ -140,7 +140,7 @@ class CorpusPlannerTests(unittest.TestCase):
             config = RagConfig(
                 root=str(root / "rag"),
                 dump_url=source.as_uri(),
-                category="Medicine",
+                category="Test Category C",
                 chunk_size=10,
                 chunk_overlap=2,
                 rag_time_budget_hours=1,
