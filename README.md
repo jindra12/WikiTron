@@ -153,7 +153,10 @@ also receives the RAG-only time budget and current indexing settings, and return
 in priority order. The selected categories are saved in `conversion.json` and the package
 manifest so rebuilding a package uses the same corpus. Main-training runs reuse a matching
 saved automatic selection, or resolve a new one from the model's saved weaknesses; the
-resulting list is stored on the run and reused when a paused run resumes.
+resulting list is stored on the run and reused when a paused run resumes. For a new
+main-training run using the default HTTP retriever, a positive `rag_time_budget_hours`
+also prepares the GraphRAG corpus before question generation; local/Hugging Face
+retrievers and resumed runs keep their existing corpus.
 
 When a validator client is available and `rag_time_budget_hours` is greater than zero,
 `init-rag` runs the corpus-planning stage before conversion. The planner reads main-namespace
@@ -162,7 +165,9 @@ tokenizer, and estimates conversion, embedding, extraction, and community-report
 writes the selected article IDs and estimate to `corpus_plan.json`; conversion and index
 checkpoints include the plan signature so a changed budget or corpus rebuilds the index.
 `articles` remains an optional hard cap, while `rag_time_budget_hours = 0` disables planning
-and preserves the original category/article-limit behavior.
+and preserves the original category/article-limit behavior. The budget is an indexing-cost
+estimate for corpus selection, not a hard process deadline; GraphRAG's existing
+`timeout_seconds` setting remains the process timeout.
 
 The planner uses `rag/<size>/cost_profile.json` when present. Its rates are seconds per
 article, chunk, or token and can be replaced with hardware measurements:

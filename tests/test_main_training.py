@@ -6,8 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from wikitron.clients import RagChatClient
-from wikitron.config import CapabilityConfig, MainTrainingConfig, TrainingConfig, load_config
+from wikitron.clients import HttpRetriever, RagChatClient
+from wikitron.config import CapabilityConfig, MainTrainingConfig, RagConfig, RetrieverConfig, TrainingConfig, load_config
 from wikitron.rag_categories import load_run_categories
 from wikitron.main_training import (
     MainTrainingStore,
@@ -17,6 +17,7 @@ from wikitron.main_training import (
     parse_question_batch,
     run_main_training,
     update_main_training_config,
+    _prepare_rag_for_training,
 )
 
 
@@ -147,6 +148,32 @@ class MainTrainingTests(unittest.TestCase):
                     json.loads(store.get_run(run_id)["categories"]), ["Medicine", "Physics"]
                 )
             self.assertEqual(load_run_categories(database, run_id), ("Medicine", "Physics"))
+
+    def test_http_retriever_prepares_budgeted_rag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = RagConfig(root=str(root / "rag"), rag_time_budget_hours=24)
+            database = root / "results.sqlite3"
+            with patch("wikitron.rag.initialize_rag") as initialize:
+                _prepare_rag_for_training(
+                    HttpRetriever(RetrieverConfig()),
+                    config,
+                    str(root / "rag" / "small"),
+                    object(),
+                    database,
+                    "tested-model",
+                )
+            initialize.assert_called_once()
+            args, kwargs = initialize.call_args
+            self.assertEqual(args[0].root, str(root / "rag"))
+            self.assertEqual(args[0].size, "small")
+            self.assertEqual(kwargs["category_database"], database)
+            self.assertEqual(kwargs["category_model"], "tested-model")
+            with patch("wikitron.rag.initialize_rag") as initialize:
+                _prepare_rag_for_training(
+                    object(), config, str(root / "rag" / "small"), object(), database, "tested-model"
+                )
+            initialize.assert_not_called()
 
     def test_workflow_persists_results_and_passes_both_gates(self):
         with tempfile.TemporaryDirectory() as directory:

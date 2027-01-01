@@ -19,7 +19,7 @@ from .capabilities import (
     resolve_database_path,
     run_capability_workflow,
 )
-from .clients import ChatClient, RagChatClient, Retriever, complete_batch, validator_messages
+from .clients import ChatClient, HttpRetriever, RagChatClient, Retriever, complete_batch, validator_messages
 from .config import MainTrainingConfig, TrainingConfig
 from .data import chat_example, write_jsonl
 from .model_input import is_huggingface_repo
@@ -587,6 +587,37 @@ def training_example(item: Mapping[str, Any], policy: str) -> dict[str, object]:
     )
 
 
+def _prepare_rag_for_training(
+    retriever: Retriever | None,
+    rag_config: Any | None,
+    rag_workspace: str | Path | None,
+    validator_client: ChatClient,
+    database: Path,
+    model_name: str,
+) -> None:
+    """Prepare the GraphRAG corpus used by the default HTTP retriever."""
+
+    if (
+        retriever is None
+        or not isinstance(retriever, HttpRetriever)
+        or rag_config is None
+        or rag_workspace is None
+        or getattr(rag_config, "rag_time_budget_hours", 0) <= 0
+    ):
+        return
+    workspace = Path(rag_workspace)
+    if not workspace.is_absolute():
+        workspace = Path(__file__).resolve().parent.parent / workspace
+    from .rag import initialize_rag
+
+    initialize_rag(
+        replace(rag_config, root=str(workspace.parent), size=workspace.name),
+        validator_client=validator_client,
+        category_database=database,
+        category_model=model_name,
+    )
+
+
 def run_main_training(
     baseline_client: ChatClient,
     candidate_client: ChatClient,
@@ -630,6 +661,15 @@ def run_main_training(
     capability_config = capability_config or CapabilityConfig(database=config.database)
     categories = tuple(categories)
     run_id: int | None = resume_run_id
+    if run_id is None:
+        _prepare_rag_for_training(
+            retriever,
+            rag_config,
+            rag_workspace,
+            validator_client,
+            database,
+            _model_name(baseline_client),
+        )
     adapter = None
     question_count = config.question_count
     try:
